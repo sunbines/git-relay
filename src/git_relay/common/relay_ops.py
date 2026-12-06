@@ -11,9 +11,9 @@ import sys
 import tempfile
 from pathlib import Path
 
-from common.toml_parse import toml_backend
+from git_relay.common.toml_parse import toml_backend
 
-from common.relay_common import (
+from git_relay.common.relay_common import (
     CloneOptions,
     GitOptions,
     RelayError,
@@ -30,7 +30,7 @@ from common.relay_common import (
     run_local_stream,
     warn,
 )
-from common.relay_ssh import Runner, make_runner, resolve_backend, validate_remote
+from git_relay.common.relay_ssh import Runner, make_runner, resolve_backend, validate_remote
 
 SSH_DISCONNECT_EXIT = 255
 TRANSFER_ATTEMPTS = 2

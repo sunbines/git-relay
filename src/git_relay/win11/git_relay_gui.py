@@ -3,7 +3,7 @@
 The window is the whole app: commands are typed at the prompt (built-ins plus a
 real Git Bash), and everything configurable lives behind the right-click menu's
 Options dialog. The relay engine itself is platform-neutral and lives in
-``src/common``.
+``src/git_relay/common``.
 """
 
 from __future__ import annotations
@@ -26,7 +26,7 @@ from pathlib import Path
 import tkinter as tk
 from tkinter import filedialog, ttk
 
-from common.relay_common import (
+from git_relay.common.relay_common import (
     DEFAULT_CONFIG,
     VERSION,
     CloneOptions,
@@ -37,14 +37,14 @@ from common.relay_common import (
     load_config,
     resolve_dest,
 )
-from common.relay_ops import (
+from git_relay.common.relay_ops import (
     check,
     clone,
     fetch_remote,
     pull_remote,
     push_remote,
 )
-from common.relay_ssh import validate_remote
+from git_relay.common.relay_ssh import validate_remote
 
 
 # Default mintty look: solid black background, light grey text, Consolas,

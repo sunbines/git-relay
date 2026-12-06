@@ -1,0 +1,41 @@
+[build-system]
+requires = ["setuptools>=61"]
+build-backend = "setuptools.build_meta"
+
+[project]
+name = "git-relay"
+description = "Clone Git repositories through a remote Linux host over SSH"
+readme = "README.md"
+requires-python = ">=3.9"
+dependencies = [
+    "paramiko>=2.7,<4",
+    'tomli>=1.1; python_version < "3.11"',
+]
+dynamic = ["version"]
+keywords = ["git", "clone", "ssh", "relay", "proxy"]
+classifiers = [
+    "Programming Language :: Python :: 3",
+    "Operating System :: POSIX :: Linux",
+    "Operating System :: Microsoft :: Windows",
+    "Environment :: Console",
+    "Environment :: X11 Applications",
+    "Topic :: Software Development :: Version Control :: Git",
+]
+
+[project.urls]
+Repository = "https://github.com/sunbines/git-relay"
+
+[project.scripts]
+git-relay = "git_relay.linux.git_relay:main"
+
+[project.gui-scripts]
+git-relay-gui = "git_relay.win11.git_relay_gui_launcher:main"
+
+[tool.setuptools]
+package-dir = { "" = "src" }
+
+[tool.setuptools.packages.find]
+where = ["src"]
+
+[tool.setuptools.dynamic]
+version = { attr = "git_relay.__version__" }

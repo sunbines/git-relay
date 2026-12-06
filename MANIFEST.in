@@ -1,0 +1,3 @@
+include README.md
+include conf/*.example
+recursive-include docs *.md

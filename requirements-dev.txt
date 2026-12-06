@@ -1,0 +1,4 @@
+-r requirements.txt
+pyinstaller>=6.0
+build
+twine

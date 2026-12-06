@@ -1,0 +1,5 @@
+# Runtime dependencies. tkinter is part of the Python standard library but is
+# a separate OS package on Linux (python3-tk / python3-tkinter), so it cannot
+# be listed here.
+paramiko>=2.7,<4
+tomli>=1.1; python_version < "3.11"
