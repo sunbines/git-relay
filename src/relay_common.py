@@ -14,9 +14,9 @@ import time
 from dataclasses import dataclass
 from pathlib import Path, PurePosixPath
 
-from git_relay import __version__ as VERSION
-from git_relay.toml_parse import parse_toml
+from toml_parse import parse_toml
 
+VERSION = "1.3"
 MIB = 1 << 20
 DEFAULT_DOWNLOAD_DIR = "/root"
 PASSWORD_ENV = "GIT_RELAY_PASSWORD"

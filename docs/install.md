@@ -174,7 +174,7 @@ git-relay --version
 也可以直接从源码运行：
 
 ```powershell
-python src\git_relay\git_relay.py gui
+python src\git_relay.py gui
 ```
 
 ## 安装后配置

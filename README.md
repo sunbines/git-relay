@@ -25,11 +25,10 @@
 
 ```text
 git-relay/
-├── src/
-│   └── git_relay/       Python 包（模块说明见 src/README.md）
-│       ├── relay_common.py / relay_ssh.py / relay_ops.py   共用引擎
-│       ├── git_relay.py                                      命令行入口
-│       └── git_relay_gui*.py                                 Windows 11 图形界面
+├── src/                 源码（模块说明见 src/README.md）
+│   ├── relay_common.py / relay_ssh.py / relay_ops.py   共用引擎
+│   ├── git_relay.py     命令行入口
+│   └── git_relay_gui*.py  Windows 11 图形界面
 ├── docs/                详细文档
 ├── script/              启动和打包脚本
 ├── setup-git-relay.sh   安装和卸载命令
@@ -60,7 +59,7 @@ dist\git-relay.cmd clone --depth 1 https://github.com/ceph/ceph.git ceph
 从源码启动 GUI：
 
 ```powershell
-python src\git_relay\git_relay.py gui
+python src\git_relay.py gui
 ```
 
 打包方法见 [docs/build.md](docs/build.md)。

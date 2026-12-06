@@ -3,7 +3,7 @@
 
 Linux/terminal client: parses the command line and dispatches subcommands. The
 ``gui`` subcommand hands off to the Windows interface in
-``git_relay_gui``; the shared relay engine lives in the same package.
+``git_relay_gui``; the shared relay engine lives in the sibling modules.
 
 The remote host accesses the internet and runs git clone; the repository is
 packed and streamed back over SSH, then extracted and checked out locally.
@@ -24,14 +24,7 @@ import os
 import sys
 from pathlib import Path
 
-# Running this file as a script puts src/git_relay on sys.path; add src/ itself
-# so the `git_relay` package imports below also resolve from a plain source
-# checkout.
-_SRC = Path(__file__).resolve().parents[1]
-if str(_SRC) not in sys.path:
-    sys.path.insert(0, str(_SRC))
-
-from git_relay.relay_common import (
+from relay_common import (
     DEFAULT_CONFIG,
     VERSION,
     RelayError,
@@ -41,7 +34,7 @@ from git_relay.relay_common import (
     render_config,
     resolve_dest,
 )
-from git_relay.relay_ops import (
+from relay_ops import (
     check,
     clone,
     fetch_remote,
@@ -49,7 +42,7 @@ from git_relay.relay_ops import (
     pull_remote,
     push_remote,
 )
-from git_relay import relay_history
+import relay_history
 
 
 def build_parser() -> argparse.ArgumentParser:
@@ -193,7 +186,7 @@ def main(argv: list[str] | None = None) -> int:
             parser.print_help()
             return 2
         try:
-            from git_relay.git_relay_gui import run_gui
+            from git_relay_gui import run_gui
             # Without an explicit -c the GUI picks the per-platform default
             # (%APPDATA% on Windows, /etc/git-relay elsewhere).
             explicit = Path(args.config).expanduser() if args.config else None

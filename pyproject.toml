@@ -26,16 +26,23 @@ classifiers = [
 Repository = "https://github.com/sunbines/git-relay"
 
 [project.scripts]
-git-relay = "git_relay.git_relay:main"
+git-relay = "git_relay:main"
 
 [project.gui-scripts]
-git-relay-gui = "git_relay.git_relay_gui_launcher:main"
+git-relay-gui = "git_relay_gui_launcher:main"
 
 [tool.setuptools]
 package-dir = { "" = "src" }
-
-[tool.setuptools.packages.find]
-where = ["src"]
+py-modules = [
+    "git_relay",
+    "git_relay_gui",
+    "git_relay_gui_launcher",
+    "relay_common",
+    "relay_history",
+    "relay_ops",
+    "relay_ssh",
+    "toml_parse",
+]
 
 [tool.setuptools.dynamic]
-version = { attr = "git_relay.__version__" }
+version = { attr = "relay_common.VERSION" }

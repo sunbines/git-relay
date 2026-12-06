@@ -82,12 +82,11 @@ sequenceDiagram
 
 ## 源码目录
 
-`src/git_relay/` 是项目唯一的包，模块平铺，不再按平台分子目录。命令行和 GUI 共用 `relay_*` 模块；GUI 只在 `gui` 分支里延迟导入，Linux 端不会加载 tkinter。
+`src/` 下直接存放所有模块，没有包目录，模块之间用裸模块名互相导入。命令行和 GUI 共用 `relay_*` 模块；GUI 只在 `gui` 分支里延迟导入，Linux 端不会加载 tkinter。
 
 ```text
-src/git_relay/
-├── __init__.py        版本号（打包时从这里读取）
-├── relay_common.py    常量、配置加载、本地 git/解压辅助、日志与进度条
+src/
+├── relay_common.py    常量、版本号、配置加载、本地 git/解压辅助、日志与进度条
 ├── relay_ssh.py       SSH 后端、stderr 进度转发、上传/下载与速度统计
 ├── relay_ops.py       远端命令构建、clone、子模块、fetch/pull/push、环境检查
 ├── toml_parse.py      TOML 读取（tomllib / tomli 兼容层）
@@ -97,18 +96,18 @@ src/git_relay/
 └── git_relay_gui_launcher.py 无控制台入口，启动失败写日志并弹框
 ```
 
-入口脚本会把 `src/` 加进 `sys.path`，因此 `python3 src/git_relay/git_relay.py`、`script/git-relay`、PyInstaller 打包（`pathex=src`）三种方式都能直接运行，不需要安装成包；也可以 `pip install .` 后直接使用 `git-relay` / `git-relay-gui` 命令。
+直接运行 `src/` 下的入口脚本即可（Python 会把脚本所在目录加入 `sys.path`）：`python3 src/git_relay.py`、`script/git-relay`、PyInstaller 打包（`pathex=src`）三种方式都能直接运行；也可以 `pip install .` 后直接使用 `git-relay` / `git-relay-gui` 命令。
 
 | 文件 | 职责 |
 | --- | --- |
-| `src/git_relay/git_relay.py` | 命令行入口：参数解析、子命令分发 |
-| `src/git_relay/relay_history.py` | `history` 子命令的落盘记录 |
-| `src/git_relay/relay_common.py` | 常量、配置加载、本地 git/解压辅助、日志与进度条 |
-| `src/git_relay/relay_ssh.py` | SSH 后端、stderr 进度转发、上传/下载与速度统计 |
-| `src/git_relay/relay_ops.py` | 远端命令构建、clone、子模块、fetch/pull/push、环境检查 |
-| `src/git_relay/toml_parse.py` | TOML 解析（标准库 `tomllib`，缺失时退回 `tomli`） |
-| `src/git_relay/git_relay_gui.py` | Tk 图形界面 |
-| `src/git_relay/git_relay_gui_launcher.py` | 图形版打包入口 |
+| `src/git_relay.py` | 命令行入口：参数解析、子命令分发 |
+| `src/relay_history.py` | `history` 子命令的落盘记录 |
+| `src/relay_common.py` | 常量、版本号、配置加载、本地 git/解压辅助、日志与进度条 |
+| `src/relay_ssh.py` | SSH 后端、stderr 进度转发、上传/下载与速度统计 |
+| `src/relay_ops.py` | 远端命令构建、clone、子模块、fetch/pull/push、环境检查 |
+| `src/toml_parse.py` | TOML 解析（标准库 `tomllib`，缺失时退回 `tomli`） |
+| `src/git_relay_gui.py` | Tk 图形界面 |
+| `src/git_relay_gui_launcher.py` | 图形版打包入口 |
 
 ## 限制
 
