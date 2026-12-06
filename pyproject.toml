@@ -26,10 +26,10 @@ classifiers = [
 Repository = "https://github.com/sunbines/git-relay"
 
 [project.scripts]
-git-relay = "git_relay.linux.git_relay:main"
+git-relay = "git_relay.git_relay:main"
 
 [project.gui-scripts]
-git-relay-gui = "git_relay.win11.git_relay_gui_launcher:main"
+git-relay-gui = "git_relay.git_relay_gui_launcher:main"
 
 [tool.setuptools]
 package-dir = { "" = "src" }

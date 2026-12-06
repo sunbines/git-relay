@@ -2,7 +2,7 @@
 
 Thin wrapper so a startup failure becomes a log file plus a message box instead
 of a silently disappearing process. The interface itself is in
-``git_relay.win11.git_relay_gui``.
+``git_relay.git_relay_gui``.
 """
 
 from __future__ import annotations
@@ -12,10 +12,10 @@ import sys
 import traceback
 from pathlib import Path
 
-# Running this file as a script puts src/git_relay/win11 on sys.path; add src/
-# itself so the `git_relay` package imports below also resolve from a plain
-# source checkout.
-_SRC = Path(__file__).resolve().parents[2]
+# Running this file as a script puts src/git_relay on sys.path; add src/ itself
+# so the `git_relay` package imports below also resolve from a plain source
+# checkout.
+_SRC = Path(__file__).resolve().parents[1]
 if str(_SRC) not in sys.path:
     sys.path.insert(0, str(_SRC))
 
@@ -25,11 +25,11 @@ def _report_error(exc: BaseException) -> None:
     detail = "".join(traceback.format_exception(exc))
     try:
         # A frozen exe has no source tree, so log next to the executable;
-        # otherwise use the project root, three levels above src/git_relay/win11/.
+        # otherwise use the project root, two levels above src/git_relay/.
         if getattr(sys, "frozen", False):
             base = Path(sys.executable).resolve().parent
         else:
-            base = Path(__file__).resolve().parents[3]
+            base = Path(__file__).resolve().parents[2]
         (base / "git-relay-error.log").write_text(detail, encoding="utf-8")
     except Exception:
         # Logging is best effort; never mask the original startup failure.
@@ -52,7 +52,7 @@ def main() -> int:
     # Unknown arguments are ignored so launcher-only flags cannot break startup.
     args, _ = parser.parse_known_args()
     try:
-        from git_relay.win11.git_relay_gui import run_gui
+        from git_relay.git_relay_gui import run_gui
 
         config = Path(args.config).expanduser() if args.config else None
         return run_gui(config)

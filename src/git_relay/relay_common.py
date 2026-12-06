@@ -15,7 +15,7 @@ from dataclasses import dataclass
 from pathlib import Path, PurePosixPath
 
 from git_relay import __version__ as VERSION
-from git_relay.common.toml_parse import parse_toml
+from git_relay.toml_parse import parse_toml
 
 MIB = 1 << 20
 DEFAULT_DOWNLOAD_DIR = "/root"

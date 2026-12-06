@@ -14,7 +14,7 @@ import warnings
 from pathlib import Path
 from typing import BinaryIO, Callable
 
-from git_relay.common.relay_common import (
+from git_relay.relay_common import (
     MIB,
     PASSWORD_ENV,
     ProgressReporter,
