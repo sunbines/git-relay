@@ -16,7 +16,7 @@ from pathlib import Path, PurePosixPath
 
 from toml_parse import parse_toml
 
-VERSION = "1.3"
+VERSION = "1.4"
 MIB = 1 << 20
 DEFAULT_DOWNLOAD_DIR = "/root"
 PASSWORD_ENV = "GIT_RELAY_PASSWORD"
