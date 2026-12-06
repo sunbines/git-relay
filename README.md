@@ -103,6 +103,7 @@ sudo mv /tmp/git-relay.toml /etc/git-relay/git-relay.toml
 
 ## 文档
 
+- [安装教程](docs/install.md)：Linux / Windows、pip 安装、配置、升级与卸载
 - [使用说明](docs/usage.md)：Windows GUI、Linux 配置、命令行、环境变量
 - [工作原理](docs/architecture.md)：传输流程、模式和限制
 - [构建与打包](docs/build.md)：Windows exe 构建、产物说明
