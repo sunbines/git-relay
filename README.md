@@ -22,25 +22,6 @@
 - 记录并回看最近执行的命令（`git-relay history`），便于复现操作。
 - 不修改全局 Git 配置，也不在本地启动代理。
 
-## 目录结构
-
-```text
-git-relay/
-├── src/                 源码（模块说明见 src/README.md）
-│   ├── relay_common.py / relay_ssh.py / relay_ops.py   共用引擎
-│   ├── git_relay.py     命令行入口
-│   └── git_relay_gui*.py  Windows 11 图形界面
-├── docs/                详细文档
-├── script/              启动和打包脚本
-├── setup-git-relay.sh   安装和卸载命令
-├── conf/                配置模板
-├── packaging/           PyInstaller 打包配置
-├── pyproject.toml       打包与发布配置
-├── requirements.txt     运行依赖
-├── README.md
-└── .gitignore
-```
-
 ## 快速开始
 
 ### Windows 11
