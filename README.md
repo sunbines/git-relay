@@ -13,6 +13,7 @@
 - 远端负责访问 GitHub/GitLab，本地只接收 `.git` 数据。
 - 默认只回传 `.git` 目录，源文件在本地 `git checkout`，传输量更小。
 - 支持浅克隆、指定分支、子模块。
+- 分支在执行时选择：`--branch` 指定，或在交互终端按提示输入（回车 = 默认分支）；不写入配置文件，不会影响其他仓库。
 - 支持在克隆后单独通过远端补齐子模块。
 - 支持在配置文件中设置默认下载目录。
 - 支持对已有仓库执行 `fetch` / `pull` / `push`，可经中转（增量 bundle）或在本机直接执行。
@@ -44,7 +45,7 @@ git-relay/
 
 ### Windows 11
 
-构建后双击 `dist\git-relay.exe`，只打开界面，不会弹出 PowerShell 或控制台。主窗口是一扇 Git Bash（mintty）风格的终端：黑底、Consolas 等宽字体、带颜色标记的输出，底部提示符后可直接输入命令（`help` 查看内置命令，上下键翻历史），右键唤出系统原生浅色菜单，服务器与克隆参数在 **Options**（标准 Windows 窗口）中设置。除内置命令外，其它输入直接交给本机 Git Bash 执行，`ls` / `cat` / `grep` / `git` / `ssh` 等命令、管道与重定向都能用。终端里的 `git clone <url> [dest]` 与内置 `clone` 等价：由中转主机下载后回传，不走本机直连（`--direct` 或行首 `!` 可强制原生直连）。Linux 端仍使用原有命令行，未做改动。
+构建后双击 `dist\git-relay.exe`，只打开界面，不会弹出 PowerShell 或控制台。主窗口是一扇 Git Bash（mintty）风格的终端：黑底、Consolas 等宽字体、带颜色标记的输出，底部提示符后可直接输入命令（`help` 查看内置命令，上下键翻历史），右键唤出系统原生浅色菜单，服务器与克隆参数在 **Options**（标准 Windows 窗口）中设置。Options 里的 Branch 只对本次克隆生效，点 Apply 也不会写入配置文件。除内置命令外，其它输入直接交给本机 Git Bash 执行，`ls` / `cat` / `grep` / `git` / `ssh` 等命令、管道与重定向都能用。终端里的 `git clone <url> [dest]` 与内置 `clone` 等价：由中转主机下载后回传，不走本机直连（`--direct` 或行首 `!` 可强制原生直连）。Linux 端仍使用原有命令行，未做改动。
 
 命令行使用 `dist\git-relay-cli.exe`，或使用自动分发的 `dist\git-relay.cmd`：
 
@@ -75,6 +76,12 @@ export GIT_RELAY_PASSWORD='你的密码'
 git-relay check
 git-relay clone --depth 1 https://github.com/ceph/ceph.git ceph
 git-relay history -n 10
+```
+
+不传 `--branch` 时，命令会在交互终端里提示输入分支，直接回车表示使用仓库默认分支；脚本、管道、CI 等非交互环境不会提示，直接按默认分支克隆：
+
+```text
+branch to clone (Enter = default branch): 
 ```
 
 安装脚本会把配置模板复制到 `/etc/git-relay/git-relay.toml`（已存在则不覆盖）；普通用户安装时，若无写权限会尝试用 `sudo` 创建目录并复制模板。
