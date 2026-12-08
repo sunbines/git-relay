@@ -62,13 +62,13 @@ git clone --direct https://github.com/ceph/ceph.git   # 不走中转，原生直
 
 需要交互输入的程序（`ssh` 密码提示、`vi`、`top`）依赖真正的 TTY，当前终端不支持，请在本机 Git Bash 窗口里执行。
 
-`set` 支持的配置项：`host`、`port`、`user`、`password`、`key`、`backend`、`url`、`dest`、`depth`、`branch`、`recurse`、`mode`。密码不会回显，也不会写入配置文件。上下方向键翻历史命令；右键菜单提供 Copy / Paste / Clear。
+`set` 支持的配置项：`host`、`port`、`user`、`password`、`key`、`backend`、`url`、`dest`、`depth`、`branch`、`recurse`、`mode`。密码不会回显，也不会写入配置文件。`branch` 只对本次克隆生效，不会持久化。上下方向键翻历史命令；右键菜单提供 Copy / Paste / Clear。
 
 ### 设置
 
 右键任意位置唤出菜单，选 **Options** 打开设置窗口，填写 `host`、`port`、`user`、`password`（或 `key`、`backend`）以及 `url`、`dest`、`depth`、`branch`、`recurse-submodules`、`mode`。**[ Apply ]** 保存，**[ Test connection ]** 测试连接，**[ Clone ]** 开始克隆，**[ Close ]** 关闭。
 
-**[ Apply ]** 会把服务器、用户、端口、私钥和克隆选项（不含密码）写入配置文件，窗口底部会用绿色显示实际写入的路径；写入失败则在同一位置显示红色错误原因（例如没有权限），不再只写进被对话框挡住的终端日志。
+**[ Apply ]** 会把服务器、用户、端口、私钥和克隆选项（不含密码）写入配置文件，窗口底部会用绿色显示实际写入的路径；写入失败则在同一位置显示红色错误原因（例如没有权限），不再只写进被对话框挡住的终端日志。`branch` 属于单次克隆参数，**不会**写入配置文件，只在当前会话生效。
 
 Windows 下配置文件默认位于 `%APPDATA%\git-relay\git-relay.toml`（通常是 `C:\Users\<用户>\AppData\Roaming\git-relay\git-relay.toml`）。若旧的 `\etc\git-relay\git-relay.toml` 已存在，则继续沿用旧文件，不会因为升级而读不到原配置。用 `-c/--config` 可以指定其他路径。
 
@@ -103,6 +103,8 @@ download_dir = "/root"   # 默认下载目录
 ```
 
 `download_dir` 是默认下载目录：命令行未指定 `DEST` 时，仓库会克隆到 `<download_dir>/<仓库名>`；如果指定了 `DEST`，则 `DEST` 优先。相对路径按当前工作目录解析。未配置时默认为 `/root`。
+
+分支不在配置文件里设置，用 `--branch` 指定，或在交互终端里按提示输入（回车 = 默认分支）。
 
 推荐不要把密码写进文件，改用环境变量：
 
@@ -203,6 +205,16 @@ sudo mv /tmp/git-relay.toml /etc/git-relay/git-relay.toml
 ./script/git-relay clone --branch main \
   https://github.com/example/project.git
 ```
+
+不传 `--branch` 时，命令会在交互终端里提示输入分支，**直接回车表示使用仓库默认分支**：
+
+```text
+branch to clone (Enter = default branch): 
+```
+
+脚本、管道、CI 等非交互环境不会提示，直接按默认分支克隆，不会阻塞等待输入。环境变量 `GIT_RELAY_BRANCH` 仍可作为单次运行的默认值。
+
+`[clone]` 里的 `branch` 配置项已废弃：它会作为全局默认给每次 clone 都加上 `--branch`，遇到默认分支不同的仓库会直接失败（`Remote branch X not found in upstream origin`）。旧配置里残留的 `branch` 会被忽略并打印警告，克隆行为不受影响。
 
 只查看远端命令，不执行：
 

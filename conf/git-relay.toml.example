@@ -15,7 +15,9 @@ port = 22
 
 [clone]
 # depth = 0                 # 0 表示完整历史；1 表示只拉最新提交，速度最快
-# branch = ""               # 只克隆指定分支，例如 "main"
+# 分支不在这里配置：作为全局默认会给每次 clone 都加上 --branch，
+# 遇到默认分支不同的仓库会直接失败。改为 clone 时用 --branch 指定，
+# 或在交互终端里按提示输入，直接回车表示使用仓库默认分支。
 # jobs = 4                  # 子模块并发数
 # recurse_submodules = false
 # remote_git = "git"        # 远端 git 可执行文件路径

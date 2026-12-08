@@ -31,6 +31,7 @@ from relay_common import (
     configure_stdio,
     finish_progress_line,
     load_config,
+    prompt_branch,
     render_config,
     resolve_dest,
 )
@@ -218,6 +219,10 @@ def main(argv: list[str] | None = None) -> int:
                 options.depth = args.depth
             if args.branch:
                 options.branch = args.branch
+            else:
+                # No --branch: ask interactively, and take the repository
+                # default when the answer is empty (or nobody can answer).
+                options.branch = prompt_branch(options.branch)
             if args.recurse_submodules:
                 options.recurse_submodules = True
             if args.jobs is not None:

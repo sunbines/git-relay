@@ -65,6 +65,31 @@ def warn(msg: str) -> None:
     print(f"[git-relay] warning: {msg}", file=sys.stderr, flush=True)
 
 
+def prompt_branch(default: str = "") -> str:
+    """Ask which branch to clone, returning "" for the repository default.
+
+    Only an interactive terminal is prompted: in scripts, pipes and CI there is
+    no one to answer, and blocking on stdin would hang the clone. Those runs
+    fall back to the default branch, exactly as an empty answer would.
+    """
+    try:
+        if not sys.stdin.isatty():
+            return default
+    except (AttributeError, ValueError):
+        # stdin may be closed or replaced by a non-file object.
+        return default
+    finish_progress_line()
+    suffix = f" [{default}]" if default else ""
+    try:
+        answer = input(f"branch to clone{suffix} (Enter = default branch): ")
+    except (EOFError, KeyboardInterrupt):
+        # Ctrl-D / Ctrl-C must not leave a half-written prompt behind; treat
+        # them as "use the default" and let the caller carry on.
+        print(file=sys.stderr)
+        return default
+    return answer.strip() or default
+
+
 @dataclass
 class RemoteStats:
     """Remote repository size and clone time, when the host reported them."""
@@ -267,10 +292,20 @@ def load_config(path: Path) -> tuple[Remote, CloneOptions, GitOptions]:
         backend=os.environ.get("GIT_RELAY_SSH_BACKEND",
                                str(r.get("ssh_backend", "auto"))),
     )
+    # clone.branch is no longer a configuration option. As a global default it
+    # silently added --branch to every clone, which fails outright on any
+    # repository whose default branch differs ("Remote branch X not found").
+    # The branch is now chosen per run (--branch, or an interactive prompt), so
+    # a leftover key is reported and ignored instead of quietly taking effect.
+    legacy_branch = str(c.get("branch", "")).strip()
+    if legacy_branch:
+        warn(f"config option clone.branch is deprecated and ignored "
+             f"(was {legacy_branch!r}); pass --branch or answer the prompt "
+             f"during clone instead")
     options = CloneOptions(
         depth=_as_int(os.environ.get("GIT_RELAY_DEPTH", c.get("depth", 0)),
                       "clone.depth"),
-        branch=os.environ.get("GIT_RELAY_BRANCH", str(c.get("branch", ""))),
+        branch=os.environ.get("GIT_RELAY_BRANCH", "").strip(),
         recurse_submodules=bool(c.get("recurse_submodules", False)),
         jobs=_as_int(os.environ.get("GIT_RELAY_JOBS", c.get("jobs", 4)),
                      "clone.jobs"),
@@ -337,7 +372,6 @@ def render_config(remote: Remote, options: CloneOptions,
         "",
         "[clone]",
         f"depth = {options.depth}",
-        f"branch = {_toml_string(options.branch)}",
         f"recurse_submodules = {recurse}",
         f"jobs = {options.jobs}",
         f"remote_git = {_toml_string(options.remote_git)}",
