@@ -16,10 +16,19 @@
 #define RepoRoot ".."
 #define RepoUrl "https://github.com/sunbines/git-relay"
 
+; Identity of this application: upgrades and "Programs and Features" find
+; earlier installs by it, so it must never change. A test build may override
+; it (to install side by side with a real install), as well as the output name.
+#ifndef AppIdGuid
+  #define AppIdGuid "{9EDFF3CA-2A44-56FB-AC64-6E825A189532}"
+#endif
+#ifndef OutputName
+  #define OutputName AppName + "-setup-" + Version
+#endif
+
 [Setup]
-; Fixed identity of this application: upgrades and "Programs and Features"
-; find earlier installs by it, so it must never change.
-AppId={{9EDFF3CA-2A44-56FB-AC64-6E825A189532}
+; The double brace escapes the leading brace of the GUID.
+AppId={{#AppIdGuid}
 AppName={#AppName}
 AppVersion={#Version}
 AppVerName={#AppName} {#Version}
@@ -46,7 +55,7 @@ UninstallDisplayName={#AppName}
 UninstallDisplayIcon={app}\{#AppExe}
 
 OutputDir={#RepoRoot}\dist
-OutputBaseFilename={#AppName}-setup-{#Version}
+OutputBaseFilename={#OutputName}
 SetupIconFile=git-relay.ico
 Compression=lzma2
 SolidCompression=yes
@@ -69,10 +78,15 @@ Name: "english"; MessagesFile: "compiler:Default.isl"
 
 [CustomMessages]
 english.CloseAppFailed=git-relay is still running and could not be closed automatically.%n%nClose it, then try again.
+english.ShellMenuGroup=Explorer context menu:/nenglish.ShellMenuTask=Add "Open git-relay here" to the Explorer context menu
+english.ShellMenuOpen=Open git-relay here
 
 [Tasks]
 ; Off by default: the Start Menu entry is always created, the desktop icon is opt-in.
 Name: "desktopicon"; Description: "{cm:CreateDesktopIcon}"; GroupDescription: "{cm:AdditionalIcons}"; Flags: unchecked
+; On by default, like Git for Windows: right-click a folder (or the desktop or
+; the background of an open folder) and open git-relay right there.
+Name: "shellmenu"; Description: "{cm:ShellMenuTask}"; GroupDescription: "{cm:ShellMenuGroup}"
 
 [Files]
 Source: "{#RepoRoot}\dist\{#AppExe}"; DestDir: "{app}"; Flags: ignoreversion
@@ -86,8 +100,41 @@ Name: "{autodesktop}\{#AppName}"; Filename: "{app}\{#AppExe}"; Tasks: desktopico
 
 [Run]
 ; Offered on the last wizard page; skipped in silent mode so scripted installs
-; never leave a window behind.
-Filename: "{app}\{#AppExe}"; Description: "{cm:LaunchProgram,{#AppName}}"; Flags: nowait postinstall skipifsilent
+; never leave a window behind. runasoriginaluser: an "all users" install runs
+; elevated, and the app started from it must still run with normal rights.
+Filename: "{app}\{#AppExe}"; Description: "{cm:LaunchProgram,{#AppName}}"; Flags: nowait postinstall skipifsilent runasoriginaluser
+
+[Registry]
+; Explorer context menu "Open git-relay here": on a folder, and on the
+; background of an open folder or the desktop (Directory\Background). %V is the
+; folder that was right-clicked. The entries go next to the install: HKLM for
+; "all users", HKCU for "me only". The deletekey lines remove the entries of
+; the other scope, so switching scope never leaves two identical menu items
+; pointing at different (or removed) installs. Each verb key is removed whole
+; on uninstall.
+; Windows 11 shows such classic entries under "Show more options" (Shift+F10).
+
+; Folder icon: right-click a folder
+Root: HKLM; Subkey: "Software\Classes\Directory\shell\git-relay"; ValueType: string; ValueData: "{cm:ShellMenuOpen}"; Flags: uninsdeletekey; Tasks: shellmenu; Check: IsAdminInstallMode
+Root: HKLM; Subkey: "Software\Classes\Directory\shell\git-relay"; ValueType: string; ValueName: "Icon"; ValueData: "{app}\{#AppExe}"; Tasks: shellmenu; Check: IsAdminInstallMode
+Root: HKLM; Subkey: "Software\Classes\Directory\shell\git-relay\command"; ValueType: string; ValueData: """{app}\{#AppExe}"" ""%V"""; Tasks: shellmenu; Check: IsAdminInstallMode
+Root: HKCU; Subkey: "Software\Classes\Directory\shell\git-relay"; ValueType: string; ValueData: "{cm:ShellMenuOpen}"; Flags: uninsdeletekey; Tasks: shellmenu; Check: not IsAdminInstallMode
+Root: HKCU; Subkey: "Software\Classes\Directory\shell\git-relay"; ValueType: string; ValueName: "Icon"; ValueData: "{app}\{#AppExe}"; Tasks: shellmenu; Check: not IsAdminInstallMode
+Root: HKCU; Subkey: "Software\Classes\Directory\shell\git-relay\command"; ValueType: string; ValueData: """{app}\{#AppExe}"" ""%V"""; Tasks: shellmenu; Check: not IsAdminInstallMode
+
+; Background: right-click the empty area of an open folder or the desktop
+Root: HKLM; Subkey: "Software\Classes\Directory\Background\shell\git-relay"; ValueType: string; ValueData: "{cm:ShellMenuOpen}"; Flags: uninsdeletekey; Tasks: shellmenu; Check: IsAdminInstallMode
+Root: HKLM; Subkey: "Software\Classes\Directory\Background\shell\git-relay"; ValueType: string; ValueName: "Icon"; ValueData: "{app}\{#AppExe}"; Tasks: shellmenu; Check: IsAdminInstallMode
+Root: HKLM; Subkey: "Software\Classes\Directory\Background\shell\git-relay\command"; ValueType: string; ValueData: """{app}\{#AppExe}"" ""%V"""; Tasks: shellmenu; Check: IsAdminInstallMode
+Root: HKCU; Subkey: "Software\Classes\Directory\Background\shell\git-relay"; ValueType: string; ValueData: "{cm:ShellMenuOpen}"; Flags: uninsdeletekey; Tasks: shellmenu; Check: not IsAdminInstallMode
+Root: HKCU; Subkey: "Software\Classes\Directory\Background\shell\git-relay"; ValueType: string; ValueName: "Icon"; ValueData: "{app}\{#AppExe}"; Tasks: shellmenu; Check: not IsAdminInstallMode
+Root: HKCU; Subkey: "Software\Classes\Directory\Background\shell\git-relay\command"; ValueType: string; ValueData: """{app}\{#AppExe}"" ""%V"""; Tasks: shellmenu; Check: not IsAdminInstallMode
+
+; An "all users" install also clears entries left in HKCU by an earlier
+; "me only" install, so both never show at once. (The reverse is not done: a
+; "me only" install has no right to touch HKLM.)
+Root: HKCU; Subkey: "Software\Classes\Directory\shell\git-relay"; Flags: deletekey noerror; Tasks: shellmenu; Check: IsAdminInstallMode
+Root: HKCU; Subkey: "Software\Classes\Directory\Background\shell\git-relay"; Flags: deletekey noerror; Tasks: shellmenu; Check: IsAdminInstallMode
 
 ; The configuration lives in %APPDATA%\git-relay and is deliberately not
 ; removed on uninstall: it belongs to the user, not to this install.

@@ -537,6 +537,7 @@ class RelayGUI:
         config_path: Path,
         backend_override: str | None = None,
         verbose: bool = False,
+        start_dir: Path | None = None,
     ) -> None:
         """Load config (tolerating failures), then build the whole widget tree."""
         self.root = root
@@ -556,7 +557,7 @@ class RelayGUI:
         self._closing_confirmed = False
         self.log_queue: queue.Queue = queue.Queue()
 
-        self.cwd = Path.home()
+        self.cwd = _resolve_start_dir(start_dir)
         self.prev_cwd = self.cwd
         self.shell_kind, self.shell_exe = _detect_shell()
         self.shell_encoding = _shell_encoding(self.shell_kind)
@@ -590,6 +591,10 @@ class RelayGUI:
         self._build_menu()
         self._build_options()
         self._apply_config()
+        # Started inside a repository ("Open git-relay here" on a repo folder):
+        # fetch / pull / push can be used straight away.
+        if (self.cwd / ".git").exists():
+            self.dest_var.set(str(self.cwd))
         self.root.protocol("WM_DELETE_WINDOW", self._on_close)
         self._write_banner()
         if self.startup_error:
@@ -2316,15 +2321,33 @@ class RelayGUI:
         self.root.destroy()
 
 
+def _resolve_start_dir(start_dir: Path | str | None) -> Path:
+    """Pick the directory the terminal opens in.
+
+    The Explorer entry "Open git-relay here" passes the folder that was
+    right-clicked. A missing folder (it was renamed or deleted meanwhile)
+    is not an error: the terminal then opens in the home directory.
+    """
+    home = Path.home()
+    if start_dir is None:
+        return home
+    try:
+        candidate = Path(start_dir).expanduser().resolve()
+    except OSError:
+        return home
+    return candidate if candidate.is_dir() else home
+
+
 def run_gui(
     config_path: Path | None = None,
     backend_override: str | None = None,
     verbose: bool = False,
+    start_dir: Path | None = None,
 ) -> int:
     """Enable DPI awareness, build the root window, and run the Tk main loop."""
     enable_dpi_awareness()
     root = tk.Tk()
     RelayGUI(root, config_path or default_config_path(), backend_override,
-             verbose)
+             verbose, start_dir)
     root.mainloop()
     return 0

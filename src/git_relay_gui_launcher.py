@@ -42,13 +42,15 @@ def main() -> int:
     """Start the GUI, reporting startup failures instead of crashing silently."""
     parser = argparse.ArgumentParser(add_help=False)
     parser.add_argument("-c", "--config")
+    # The folder to open in, passed by the Explorer entry "Open git-relay here".
+    parser.add_argument("directory", nargs="?")
     # Unknown arguments are ignored so launcher-only flags cannot break startup.
     args, _ = parser.parse_known_args()
     try:
         from git_relay_gui import run_gui
 
         config = Path(args.config).expanduser() if args.config else None
-        return run_gui(config)
+        return run_gui(config, start_dir=args.directory)
     except Exception as exc:
         _report_error(exc)
         return 1

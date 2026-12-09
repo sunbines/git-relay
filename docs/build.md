@@ -84,6 +84,8 @@ dist\
 - 可选简体中文 / 英文向导。
 - 安装范围可选“所有用户”或“仅当前用户”，默认仅当前用户，不需要管理员权限，装到 `%LOCALAPPDATA%\Programs\git-relay`。
 - 创建开始菜单项和卸载项；桌面快捷方式是可选项，默认不勾。
+- 默认勾选任务 `shellmenu`：往资源管理器右键菜单加“在此处打开 git-relay”（文件夹、文件夹空白处、桌面），终端开在右键的那个目录。“所有用户”装到 `HKLM\Software\Classes\Directory\shell\git-relay`，“仅当前用户”装到 `HKCU` 下的同名位置，卸载时移除。
+- 从向导最后一页启动的 git-relay 用普通权限运行（`runasoriginaluser`），即使安装包是提权装的。
 - 安装或卸载时如果 git-relay 正在运行，会先请它正常关闭再继续；30 秒内关不掉就提示并中止，不会强杀。
 - 卸载不会删除 `%APPDATA%\git-relay\git-relay.toml` 里的配置。
 
