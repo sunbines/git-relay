@@ -1,7 +1,9 @@
 [CmdletBinding()]
 param(
     [switch]$NoParamiko,
-    [switch]$WithCli
+    [switch]$WithCli,
+    # Also wrap dist\git-relay.exe into dist\git-relay-setup-<version>.exe (needs Inno Setup 6).
+    [switch]$Setup
 )
 
 $ErrorActionPreference = "Stop"
@@ -98,3 +100,8 @@ if ($WithCli) {
     Write-Host "  $dist\git-relay.cmd      （自动选择 GUI/CLI）"
 }
 Write-Host "  $dist\git-relay.toml.example"
+
+if ($Setup) {
+    Write-Host ""
+    & (Join-Path $scriptDir "build-setup.ps1") -SkipExe
+}

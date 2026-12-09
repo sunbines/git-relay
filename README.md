@@ -26,10 +26,16 @@
 
 ### Windows 11
 
-构建后双击 `dist\git-relay.exe`，只打开界面，不会弹出 PowerShell 或控制台。主窗口是一扇 Git Bash（mintty）风格的终端：黑底、Consolas 等宽字体、带颜色标记的输出，底部提示符后可直接输入命令（`help` 查看内置命令，上下键翻历史），右键唤出系统原生浅色菜单，服务器连接参数和**保存目录**在 **Options**（标准 Windows 窗口）中设置，**Test connection** 的结果会弹窗显示；仓库地址、深度、分支等克隆选项都在终端用命令参数给出。除内置命令外，其它输入直接交给本机 Git Bash 执行，`ls` / `cat` / `grep` / `git` / `ssh` 等命令、管道与重定向都能用。走中转请用 `git-relay clone <url> [dest]`（支持 `--depth` / `--branch` / `--recurse-submodules` / `--jobs` / `--dry-run`，以及 `submodules` / `fetch` / `pull` / `push` / `check` / `config` / `history`）；终端里的 `git clone` 是原生直连，不再走中转。Linux 端仍使用原有命令行，未做改动。
+双击安装包 `git-relay-setup-<版本号>.exe`，按向导安装（可选中文或英文；“仅当前用户”不需要管理员权限），然后从开始菜单启动。也可以不安装，直接运行 `dist\git-relay.exe`。两种方式打开的是同一个界面，只开窗口，不会弹出 PowerShell 或控制台。主窗口是一扇 Git Bash（mintty）风格的终端：黑底、Consolas 等宽字体、带颜色标记的输出，底部提示符后可直接输入命令（`help` 查看内置命令，上下键翻历史），右键唤出系统原生浅色菜单，服务器连接参数和**保存目录**在 **Options**（标准 Windows 窗口）中设置，**Test connection** 的结果会弹窗显示；仓库地址、深度、分支等克隆选项都在终端用命令参数给出。除内置命令外，其它输入直接交给本机 Git Bash 执行，`ls` / `cat` / `grep` / `git` / `ssh` 等命令、管道与重定向都能用。走中转请用 `git-relay clone <url> [dest]`（支持 `--depth` / `--branch` / `--recurse-submodules` / `--jobs` / `--dry-run`，以及 `submodules` / `fetch` / `pull` / `push` / `check` / `config` / `history`）；终端里的 `git clone` 是原生直连，不再走中转。Linux 端仍使用原有命令行，未做改动。
 
 ```bat
 dist\git-relay.exe
+```
+
+生成安装包（需要 Inno Setup 6，见 [构建与打包](docs/build.md)）：
+
+```powershell
+.\script\build-exe.ps1 -Setup      # 产出 dist\git-relay-setup-<版本号>.exe
 ```
 
 需要在 cmd / PowerShell 里直接调用时，用 `-WithCli` 构建，会额外生成命令行版 `dist\git-relay-cli.exe` 和自动分发的 `dist\git-relay.cmd`（默认构建只生成 `git-relay.exe`）：

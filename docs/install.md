@@ -148,9 +148,22 @@ python -m pip uninstall git-relay
 
 ## 方式三：Windows 11
 
-### 预构建 exe
+### 安装包（推荐）
 
-在 Windows 11 上打包出 `dist\` 后直接使用，不需要 Python：
+双击 `git-relay-setup-<版本号>.exe`，按向导安装。向导可选简体中文或英文，安装范围可选“所有用户”或“仅当前用户”（默认，不需要管理员权限）。装好后从开始菜单启动 git-relay，卸载请在“设置 → 应用”里进行。
+
+安装包默认不随仓库分发，需要自己生成（需要 Python 和 Inno Setup 6，见 [构建与打包](build.md)）：
+
+```powershell
+winget install --id JRSoftware.InnoSetup --scope user
+.\script\build-exe.ps1 -Setup
+```
+
+git-relay 不会自带 Git：本机仍需安装 Git for Windows。配置在界面里点 Apply 即可写入 `%APPDATA%\git-relay\git-relay.toml`，卸载时不会被删除。
+
+### 免安装的 exe
+
+在 Windows 11 上打包出 `dist\` 后也可以直接运行 `dist\git-relay.exe`，不需要安装，也不需要 Python：
 
 ```powershell
 .\script\build-exe.ps1

@@ -8,8 +8,17 @@
 - Python 3.11+
 - PowerShell
 - 网络（首次安装 PyInstaller 和 Paramiko）
+- Inno Setup 6（只有生成安装包时需要）
 
 PyInstaller 不能跨平台打包，请在 Windows 上执行。构建脚本会在仓库根目录创建独立的 `.build-venv`，不会污染系统 Python。
+
+Inno Setup 用 winget 即可安装（只装给当前用户，不需要管理员）：
+
+```powershell
+winget install --id JRSoftware.InnoSetup --scope user
+```
+
+脚本会依次在 `%LOCALAPPDATA%\Programs\Inno Setup 6`、`Program Files` 和 `PATH` 里找编译器，也可以用环境变量 `INNO_SETUP` 指定目录。
 
 ## 构建
 
@@ -42,7 +51,7 @@ dist\
   README.md
 ```
 
-`git-relay.exe` 使用 GUI 子系统构建，双击不会弹出 PowerShell 或控制台。
+`git-relay.exe` 使用 GUI 子系统构建，双击不会弹出 PowerShell 或控制台。要发给别人的话，用下面的安装包，而不是这个裸 exe。加 `-Setup` 时 `dist\` 里还会多出 `git-relay-setup-<版本号>.exe`。
 
 默认只构建图形界面。需要命令行版本时加 `-WithCli`，会额外生成下面两个文件（不想要时再按默认方式构建即可清除）：
 
@@ -56,6 +65,37 @@ dist\
   git-relay.cmd          自动选择 GUI/CLI 的入口
 ```
 
+## 安装包
+
+加 `-Setup` 会在 exe 之后把它封装成安装包：
+
+```powershell
+.\script\build-exe.ps1 -Setup
+```
+
+`dist\git-relay.exe` 已经是最新的、只需要重新封装时：
+
+```powershell
+.\script\build-setup.ps1 -SkipExe
+```
+
+产物是 `dist\git-relay-setup-<版本号>.exe`（版本号取自 `src/relay_common.py` 的 `VERSION`），用 Inno Setup 生成，和 Git for Windows 的安装包是同一种：
+
+- 可选简体中文 / 英文向导。
+- 安装范围可选“所有用户”或“仅当前用户”，默认仅当前用户，不需要管理员权限，装到 `%LOCALAPPDATA%\Programs\git-relay`。
+- 创建开始菜单项和卸载项；桌面快捷方式是可选项，默认不勾。
+- 安装或卸载时如果 git-relay 正在运行，会先请它正常关闭再继续；30 秒内关不掉就提示并中止，不会强杀。
+- 卸载不会删除 `%APPDATA%\git-relay\git-relay.toml` 里的配置。
+
+静默安装（脚本或批量部署用）：
+
+```bat
+git-relay-setup-1.4.exe /VERYSILENT /SUPPRESSMSGBOXES /NORESTART /CURRENTUSER
+git-relay-setup-1.4.exe /VERYSILENT /SUPPRESSMSGBOXES /NORESTART /ALLUSERS /TASKS="desktopicon"
+```
+
+退出码：`0` 成功；`7` git-relay 正在运行且没能自动关闭；其它非零值含义见 [Inno Setup 文档的 Setup Exit Codes](https://jrsoftware.org/ishelp/index.php?topic=setupexitcodes)。
+
 ## 打包配置
 
 PyInstaller 配置放在 `packaging/`：
@@ -64,6 +104,11 @@ PyInstaller 配置放在 `packaging/`：
 - `packaging/git-relay-cli.spec`：命令行版本，`console=True`
 
 两个 spec 都通过 `SPECPATH` 定位仓库根目录，不依赖当前工作目录。
+
+安装包配置也在 `packaging/`：
+
+- `packaging/git-relay.iss`：Inno Setup 脚本。文件名、安装范围、快捷方式、关闭运行中的程序都在这里；程序自身的标识 `AppId` 固定不变，升级靠它识别旧安装。
+- `packaging/isl/ChineseSimplified.isl`：简体中文界面文本，取自 Inno Setup 官方仓库的 `Files/Languages/ChineseSimplified.isl`（编译器自带的只有其它语言），末尾追加了本安装包自己的一条提示。
 
 ## 注意
 
