@@ -157,7 +157,7 @@ python -m pip uninstall git-relay
 .\dist\git-relay.exe
 ```
 
-构建步骤、产物说明和注意事项见 [构建与打包](build.md)。首次使用前，把 `dist\git-relay.toml.example` 复制为 `\etc\git-relay\git-relay.toml`（当前盘符下，需要管理员权限），或通过 `git-relay-cli.exe -c 路径` 使用指定配置文件。图形界面的配置默认在 `%APPDATA%\git-relay\git-relay.toml`。
+构建步骤、产物说明和注意事项见 [构建与打包](build.md)。首次使用前，把 `dist\git-relay.toml.example` 复制为 `\etc\git-relay\git-relay.toml`（当前盘符下，需要管理员权限），或通过 `git-relay-cli.exe -c 路径` 使用指定配置文件（命令行版需用 `-WithCli` 构建）。图形界面的配置默认在 `%APPDATA%\git-relay\git-relay.toml`，界面里点 Apply 即可写入。
 
 ### pip 安装
 

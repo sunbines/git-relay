@@ -53,7 +53,7 @@ ssh your-user@your-server.example.com \
 
 ## 双击 GUI 弹出 PowerShell 或控制台
 
-确认使用的是 `dist\git-relay.exe`，它使用 GUI 子系统，不应分配控制台。`git-relay-cli.exe` 是命令行版本，运行时会使用当前终端。
+确认使用的是 `dist\git-relay.exe`，它使用 GUI 子系统，不应分配控制台。用 `-WithCli` 构建出的 `git-relay-cli.exe` 是命令行版本，运行时会使用当前终端。
 
 ## 看不到实时进度
 

@@ -47,16 +47,23 @@ echo hello > note.txt
 
 `cd` 的实际结果会回读并同步到底部提示符。若与内置命令同名（`test`、`set`、`help` 等），在行首加 `!` 强制走 bash，例如 `!test -f README.md`。
 
-在终端里输入 `git clone <url> [dest]` 与内置 `clone` 完全等价：由中转主机下载、打包，再回传到本地，不走本机直连。支持 `--depth N`、`--branch B`、`--recurse-submodules`、`-j N`；省略 `dest` 时克隆到当前目录下、以仓库名命名的目录。
+在终端里用 `git-relay` 走中转，参数与命令行版完全一致：由中转主机下载、打包，再回传到本地，不走本机直连。省略 `dest` 时克隆到当前目录下、以仓库名命名的目录。
 
 ```bash
-git clone git@github.com:sunbines/3FS.git
-git clone --depth 1 https://github.com/ceph/ceph.git ceph
-git clone --recurse-submodules -j 8 https://github.com/x/y.git deep/y
-git clone --direct https://github.com/ceph/ceph.git   # 不走中转，原生直连
+git-relay clone git@github.com:sunbines/3FS.git
+git-relay clone --depth 1 https://github.com/ceph/ceph.git ceph
+git-relay clone --recurse-submodules --jobs 8 https://github.com/x/y.git deep/y
+git-relay submodules ceph
+git-relay pull ceph --branch main
+git-relay push ceph --mode direct
+git-relay check
+git-relay config
+git-relay history -n 20
 ```
 
-想用原生 git 直连，加 `--direct`，或在行首加 `!`（`!git clone ...`）。出现中转覆盖不到的参数（`--filter`、`--mirror`、`--bare`、多个路径等）时，整行会自动交回原生 git 执行，语义不变。
+`git-relay clone` 支持 `<url> [dest]`、`--depth N`、`--branch B`、`--recurse-submodules`、`--jobs N`、`--dry-run`；出现中转覆盖不到的参数（`--filter`、`--mirror`、`--bare`、多个路径等）时会直接报错，不再悄悄回退。全局参数 `-c CONFIG`、`--ssh-backend auto|openssh|paramiko`、`--verbose` 同样可用；每条 `git-relay` 命令都会记入历史，`git-relay history` 可回看。
+
+终端里的 `git clone` 现在是**原生直连**（本机直接下载），不再走中转。要走中转请用 `git-relay clone`；行首 `!` 依然表示强制交给 bash。
 
 `fetch` / `pull` / `push`（包括 `git fetch` 这类直连命令）会自动补上 `--progress`（已经写了 `--progress` 或 `-q` 时不动）。git 默认只在 stderr 是终端时输出进度，而这里的输出走管道，补参数后进度才能取到：百分比和传输速率显示在左下状态栏，日志里只保留阶段节点与最终结果，不会被成百上千次刷新刷屏。中转任务同样如此：远端 `git clone` 的百分比与 SSH 传输速率都在状态栏原地刷新。没有进度输出的长命令，状态栏会显示已运行时长（`运行中 12s`），便于判断是慢还是卡死。
 
@@ -66,9 +73,15 @@ git clone --direct https://github.com/ceph/ceph.git   # 不走中转，原生直
 
 ### 设置
 
-右键任意位置唤出菜单，选 **Options** 打开设置窗口，填写 `host`、`port`、`user`、`password`（或 `key`、`backend`）以及 `url`、`dest`、`depth`、`branch`、`recurse-submodules`、`mode`。**[ Apply ]** 保存，**[ Test connection ]** 测试连接，**[ Clone ]** 开始克隆，**[ Close ]** 关闭。
+右键任意位置唤出菜单，选 **Options** 打开设置窗口，填写连接信息 `host`、`port`、`user`、`password`（或 `key`、`backend`），以及**保存目录**（点 **Browse...** 选择，必须是绝对路径）。**[ Apply ]** 保存，**[ Test connection ]** 测试连接，**[ Close ]** 关闭。
 
-**[ Apply ]** 会把服务器、用户、端口、私钥和克隆选项（不含密码）写入配置文件，窗口底部会用绿色显示实际写入的路径；写入失败则在同一位置显示红色错误原因（例如没有权限），不再只写进被对话框挡住的终端日志。`branch` 属于单次克隆参数，**不会**写入配置文件，只在当前会话生效。
+**[ Test connection ]** 的结果会弹窗显示：成功时提示已连接 `user@host:port`，失败时带上具体原因（输出的最后几行），同时在终端日志里保留完整记录。配置有误时同样弹窗提示。
+
+**保存目录**决定 `git-relay clone <url>` 省略目标目录时仓库落在哪：下载到 `<保存目录>/<仓库名>`，目录不存在会自动创建；留空则用当前目录。命令里显式写了目标目录时以命令为准。
+
+仓库地址、单个仓库的目标目录、`depth` / `branch` / 子模块 / `mode` 等克隆选项不再出现在设置窗口里，统一在终端用命令参数给出，例如 `git-relay clone --depth 1 --branch main <url> <dest>`。右键菜单中的 **Fetch / Pull / Push** 作用于当前目录（或最近一次 `cd` 进入 / 克隆出来的仓库）。
+
+**[ Apply ]** 会把服务器、用户、端口、私钥和默认克隆选项（不含密码）写入配置文件，窗口底部会用绿色显示实际写入的路径；写入失败则在同一位置显示红色错误原因（例如没有权限），不再只写进被对话框挡住的终端日志。
 
 Windows 下配置文件默认位于 `%APPDATA%\git-relay\git-relay.toml`（通常是 `C:\Users\<用户>\AppData\Roaming\git-relay\git-relay.toml`）。若旧的 `\etc\git-relay\git-relay.toml` 已存在，则继续沿用旧文件，不会因为升级而读不到原配置。用 `-c/--config` 可以指定其他路径。
 
@@ -141,7 +154,7 @@ git-relay --version
 
 如果 `~/.local/bin` 不在 `PATH`，脚本会打印需要添加的 `export PATH=...`。安装的是指向本仓库的符号链接，仓库移动后需要重新执行安装脚本；不安装时仍可使用 `./script/git-relay`。配置默认读取 `/etc/git-relay/git-relay.toml`，与当前工作目录无关。
 
-Windows 使用打包后的 `git-relay.cmd` 或 exe，不需要这个脚本。
+Windows 双击打包后的 `dist\git-relay.exe` 即可，不需要这个脚本。
 
 ## 生成配置文件
 
@@ -286,7 +299,7 @@ script\git-relay.cmd clone --depth 1 https://github.com/ceph/ceph.git ceph
 script\git-relay.cmd submodules ceph
 ```
 
-打包后也可以直接使用命令行版本：
+需要命令行版本时，加 `-WithCli` 构建（`.\script\build-exe.ps1 -WithCli`），然后：
 
 ```bat
 dist\git-relay-cli.exe check

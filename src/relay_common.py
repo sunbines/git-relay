@@ -386,6 +386,19 @@ def render_config(remote: Remote, options: CloneOptions,
     return "\n".join(lines)
 
 
+def no_window_kwargs() -> dict:
+    """Return subprocess kwargs that keep child consoles hidden on Windows.
+
+    The GUI build has no console of its own, so every git/ssh child would
+    otherwise get a fresh console window (a Windows Terminal tab on Windows 11)
+    flashing on screen for each command.
+    """
+    if os.name == "nt":
+        return {"creationflags": getattr(
+            subprocess, "CREATE_NO_WINDOW", 0x08000000)}
+    return {}
+
+
 def run_local(cmd: list[str], cwd: Path | None = None,
               check: bool = True) -> subprocess.CompletedProcess:
     """Run a local command with captured output and no interactive prompts."""
@@ -393,7 +406,8 @@ def run_local(cmd: list[str], cwd: Path | None = None,
     # Without this, git would block waiting for credentials on a TTY-less run.
     env["GIT_TERMINAL_PROMPT"] = "0"
     proc = subprocess.run(cmd, cwd=cwd, capture_output=True, text=True,
-                          stdin=subprocess.DEVNULL, env=env)
+                          stdin=subprocess.DEVNULL, env=env,
+                          **no_window_kwargs())
     if check and proc.returncode != 0:
         detail = (proc.stderr or proc.stdout).strip()
         raise RelayError(f"local command failed (exit {proc.returncode}): "
@@ -405,7 +419,8 @@ def run_local_stream(cmd: list[str], cwd: Path | None = None) -> int:
     """Run a local command with inherited stdio so its output streams live."""
     env = os.environ.copy()
     env["GIT_TERMINAL_PROMPT"] = "0"
-    proc = subprocess.run(cmd, cwd=cwd, stdin=subprocess.DEVNULL, env=env)
+    proc = subprocess.run(cmd, cwd=cwd, stdin=subprocess.DEVNULL, env=env,
+                          **no_window_kwargs())
     return proc.returncode
 
 

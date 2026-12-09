@@ -4,7 +4,7 @@
 
 同一份 Python 代码可在 **Windows 11** 和 **Linux** 上运行：
 
-- **Windows 11**：双击 GUI 版本（Git Bash 终端风格窗口），在底部提示符后输入命令——内置的 `clone` / `check` 之外，`ls`、`grep`、`git`、`ssh` 等 bash 命令直接可用（其中 `git clone` 也走中转）；参数在右键菜单 → Options 中设置。
+- **Windows 11**：双击 GUI 版本（Git Bash 终端风格窗口），在底部提示符后输入命令——`git-relay <子命令>` 走中转（参数与命令行版一致），内置的 `clone` / `check` 仍然可用，`ls`、`grep`、`git`、`ssh` 等 bash 命令直接交给本机 Git Bash；参数在右键菜单 → Options 中设置。
 - **Linux**：在 `/etc/git-relay/git-relay.toml` 或环境变量中配置服务器信息，使用命令行。
 - 服务器地址、用户和密码不写死在代码里。
 
@@ -26,12 +26,16 @@
 
 ### Windows 11
 
-构建后双击 `dist\git-relay.exe`，只打开界面，不会弹出 PowerShell 或控制台。主窗口是一扇 Git Bash（mintty）风格的终端：黑底、Consolas 等宽字体、带颜色标记的输出，底部提示符后可直接输入命令（`help` 查看内置命令，上下键翻历史），右键唤出系统原生浅色菜单，服务器与克隆参数在 **Options**（标准 Windows 窗口）中设置。Options 里的 Branch 只对本次克隆生效，点 Apply 也不会写入配置文件。除内置命令外，其它输入直接交给本机 Git Bash 执行，`ls` / `cat` / `grep` / `git` / `ssh` 等命令、管道与重定向都能用。终端里的 `git clone <url> [dest]` 与内置 `clone` 等价：由中转主机下载后回传，不走本机直连（`--direct` 或行首 `!` 可强制原生直连）。Linux 端仍使用原有命令行，未做改动。
-
-命令行使用 `dist\git-relay-cli.exe`，或使用自动分发的 `dist\git-relay.cmd`：
+构建后双击 `dist\git-relay.exe`，只打开界面，不会弹出 PowerShell 或控制台。主窗口是一扇 Git Bash（mintty）风格的终端：黑底、Consolas 等宽字体、带颜色标记的输出，底部提示符后可直接输入命令（`help` 查看内置命令，上下键翻历史），右键唤出系统原生浅色菜单，服务器连接参数和**保存目录**在 **Options**（标准 Windows 窗口）中设置，**Test connection** 的结果会弹窗显示；仓库地址、深度、分支等克隆选项都在终端用命令参数给出。除内置命令外，其它输入直接交给本机 Git Bash 执行，`ls` / `cat` / `grep` / `git` / `ssh` 等命令、管道与重定向都能用。走中转请用 `git-relay clone <url> [dest]`（支持 `--depth` / `--branch` / `--recurse-submodules` / `--jobs` / `--dry-run`，以及 `submodules` / `fetch` / `pull` / `push` / `check` / `config` / `history`）；终端里的 `git clone` 是原生直连，不再走中转。Linux 端仍使用原有命令行，未做改动。
 
 ```bat
 dist\git-relay.exe
+```
+
+需要在 cmd / PowerShell 里直接调用时，用 `-WithCli` 构建，会额外生成命令行版 `dist\git-relay-cli.exe` 和自动分发的 `dist\git-relay.cmd`（默认构建只生成 `git-relay.exe`）：
+
+```powershell
+.\script\build-exe.ps1 -WithCli
 dist\git-relay-cli.exe check
 dist\git-relay.cmd clone --depth 1 https://github.com/ceph/ceph.git ceph
 ```
@@ -95,3 +99,11 @@ sudo mv /tmp/git-relay.toml /etc/git-relay/git-relay.toml
 - [工作原理](docs/architecture.md)：传输流程、模式和限制
 - [构建与打包](docs/build.md)：Windows exe 构建、产物说明
 - [故障排查](docs/troubleshooting.md)：常见错误和处理方法
+
+## 图标
+
+程序图标是 Git 官方 logomark（橙色菱形加白色分支节点），取自 [git-scm.com/community/logos](https://git-scm.com/community/logos)：
+
+> Git Logo by Jason Long is licensed under the [Creative Commons Attribution 3.0 Unported License](https://creativecommons.org/licenses/by/3.0/).
+
+矢量原图保存在 `packaging/git-relay-icon.svg`，运行 `python script/make-icon.py` 可重新生成 `packaging/git-relay.ico`（节点在原图中是透明的，这里填成白色以便在深色任务栏上可见）。

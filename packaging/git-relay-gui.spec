@@ -10,6 +10,11 @@ SRC = ROOT / "src"
 hiddenimports = ["git_relay_gui", "git_relay"]
 datas = []
 
+# 图标：一份嵌进 exe 资源（资源管理器/任务栏），一份作为数据文件随包携带，
+# 供 Tk 在运行时设置窗口标题栏图标。
+ICON = ROOT / "packaging" / "git-relay.ico"
+datas += [(str(ICON), ".")]
+
 # paramiko 是运行时按需导入的，PyInstaller 静态分析发现不了，需要显式收集。
 if importlib.util.find_spec("paramiko") is not None:
     hiddenimports += collect_submodules("paramiko")
@@ -40,4 +45,5 @@ exe = EXE(
     upx=False,
     runtime_tmpdir=None,
     console=False,
+    icon=str(ICON),
 )

@@ -38,13 +38,23 @@ build-exe.cmd
 ```text
 dist\
   git-relay.exe          图形界面（无控制台）
-  git-relay-cli.exe      命令行版本
-  git-relay.cmd          自动选择 GUI/CLI 的入口
   git-relay.toml.example
   README.md
 ```
 
-`git-relay.exe` 使用 GUI 子系统构建，双击不会弹出 PowerShell 或控制台。命令行请使用 `git-relay-cli.exe`。
+`git-relay.exe` 使用 GUI 子系统构建，双击不会弹出 PowerShell 或控制台。
+
+默认只构建图形界面。需要命令行版本时加 `-WithCli`，会额外生成下面两个文件（不想要时再按默认方式构建即可清除）：
+
+```powershell
+.\script\build-exe.ps1 -WithCli
+```
+
+```text
+dist\
+  git-relay-cli.exe      命令行版本
+  git-relay.cmd          自动选择 GUI/CLI 的入口
+```
 
 ## 打包配置
 
@@ -58,7 +68,7 @@ PyInstaller 配置放在 `packaging/`：
 ## 注意
 
 - 图形界面保存到 `/etc/git-relay/git-relay.toml`（Windows 下为当前盘符的 `\etc\git-relay\`），且不包含密码；可用 `-c/--config` 指定其他路径。
-- Windows 首次使用前，把 `dist\git-relay.toml.example` 复制为 `\etc\git-relay\git-relay.toml`（需要管理员权限），或通过 `git-relay-cli.exe -c 路径` 使用指定配置文件。
+- Windows 首次使用前，把 `dist\git-relay.toml.example` 复制为 `\etc\git-relay\git-relay.toml`（需要管理员权限），或通过 `git-relay-cli.exe -c 路径` 使用指定配置文件（命令行版需用 `-WithCli` 构建）；图形界面默认使用 `%APPDATA%\git-relay\git-relay.toml`，无需手动复制。
 - 本机仍需安装 Git for Windows，用于本地 `git checkout`。
 - 单文件 exe 首次启动会解压到临时目录，启动稍慢属正常现象。
 - 未签名的 PyInstaller exe 可能触发 Windows Defender 误报，发布时建议做代码签名。

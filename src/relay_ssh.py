@@ -22,6 +22,7 @@ from relay_common import (
     Remote,
     RemoteStats,
     log,
+    no_window_kwargs,
     warn,
 )
 
@@ -209,7 +210,7 @@ class OpenSSHRunner(Runner):
         """Run the command once with captured output and return its exit status."""
         proc = subprocess.run(
             self._command(command), capture_output=True, text=True,
-            stdin=subprocess.DEVNULL, env=self.env)
+            stdin=subprocess.DEVNULL, env=self.env, **no_window_kwargs())
         return proc.returncode, proc.stdout, proc.stderr
 
     def download(self, command: str, path: Path) -> int:
@@ -218,7 +219,8 @@ class OpenSSHRunner(Runner):
         self.stats = RemoteStats()
         proc = subprocess.Popen(
             self._command(command), stdout=subprocess.PIPE,
-            stderr=subprocess.PIPE, stdin=subprocess.DEVNULL, env=self.env)
+            stderr=subprocess.PIPE, stdin=subprocess.DEVNULL, env=self.env,
+            **no_window_kwargs())
         assert proc.stdout is not None and proc.stderr is not None
         forwarder = StderrForwarder(self.stats, self.progress)
         reader = getattr(proc.stderr, "read1", proc.stderr.read)
@@ -244,7 +246,8 @@ class OpenSSHRunner(Runner):
         self.stats = RemoteStats()
         proc = subprocess.Popen(
             self._command(command), stdin=subprocess.PIPE,
-            stdout=subprocess.PIPE, stderr=subprocess.PIPE, env=self.env)
+            stdout=subprocess.PIPE, stderr=subprocess.PIPE, env=self.env,
+            **no_window_kwargs())
         assert (proc.stdin is not None and proc.stdout is not None
                 and proc.stderr is not None)
         forwarder = StderrForwarder(self.stats, self.progress)

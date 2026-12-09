@@ -1,6 +1,7 @@
 [CmdletBinding()]
 param(
-    [switch]$NoParamiko
+    [switch]$NoParamiko,
+    [switch]$WithCli
 )
 
 $ErrorActionPreference = "Stop"
@@ -52,6 +53,19 @@ $dist = Join-Path $root "dist"
 $work = Join-Path $root "build"
 $pyiCommon = @("--noconfirm", "--distpath", $dist, "--workpath", $work)
 
+# The console build and the dispatcher are opt-in: dist normally holds only the
+# window build, so nobody has to guess which of two exes to double-click.
+foreach ($stale in "git-relay-cli.exe", "git-relay.cmd") {
+    $stalePath = Join-Path $dist $stale
+    if (-not $WithCli -and (Test-Path $stalePath)) {
+        try {
+            Remove-Item -Force $stalePath
+        } catch {
+            Write-Warning "无法删除 $stalePath（可能正在运行），请手动删除。"
+        }
+    }
+}
+
 Write-Host "[build] 打包图形界面（无控制台）"
 & $venvPython -m PyInstaller @pyiCommon --clean `
     (Join-Path $root "packaging\git-relay-gui.spec")
@@ -59,22 +73,28 @@ if ($LASTEXITCODE -ne 0) {
     throw "打包图形界面失败"
 }
 
-Write-Host "[build] 打包命令行版本"
-& $venvPython -m PyInstaller @pyiCommon `
-    (Join-Path $root "packaging\git-relay-cli.spec")
-if ($LASTEXITCODE -ne 0) {
-    throw "打包命令行版本失败"
+if ($WithCli) {
+    Write-Host "[build] 打包命令行版本"
+    & $venvPython -m PyInstaller @pyiCommon `
+        (Join-Path $root "packaging\git-relay-cli.spec")
+    if ($LASTEXITCODE -ne 0) {
+        throw "打包命令行版本失败"
+    }
 }
 
 Copy-Item -Force (Join-Path $root "conf\git-relay.toml.example") `
     (Join-Path $dist "git-relay.toml.example")
 Copy-Item -Force (Join-Path $root "README.md") (Join-Path $dist "README.md")
-Copy-Item -Force (Join-Path $scriptDir "git-relay.cmd") `
-    (Join-Path $dist "git-relay.cmd")
+if ($WithCli) {
+    Copy-Item -Force (Join-Path $scriptDir "git-relay.cmd") `
+        (Join-Path $dist "git-relay.cmd")
+}
 
 Write-Host ""
 Write-Host "[build] 完成："
 Write-Host "  $dist\git-relay.exe      （双击打开图形界面，不弹控制台）"
-Write-Host "  $dist\git-relay-cli.exe  （命令行版本）"
-Write-Host "  $dist\git-relay.cmd      （自动选择 GUI/CLI）"
+if ($WithCli) {
+    Write-Host "  $dist\git-relay-cli.exe  （命令行版本）"
+    Write-Host "  $dist\git-relay.cmd      （自动选择 GUI/CLI）"
+}
 Write-Host "  $dist\git-relay.toml.example"
