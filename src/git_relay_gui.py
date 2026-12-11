@@ -8,23 +8,27 @@ sibling ``relay_*`` modules.
 
 from __future__ import annotations
 
+import base64
 import codecs
 import json
 import locale
 import os
+import platform
 import queue
 import re
 import shlex
 import shutil
+import struct
 import subprocess
 import sys
 import threading
 import time
+import webbrowser
 from dataclasses import replace
 from pathlib import Path
 
 import tkinter as tk
-from tkinter import filedialog, messagebox, ttk
+from tkinter import filedialog, font as tkfont, messagebox, ttk
 
 from relay_common import (
     DEFAULT_CONFIG,
@@ -61,6 +65,8 @@ YELLOW = "#BFBF00"
 RED = "#FF5555"
 BLUE = "#5C5CFF"
 LOG_PREFIX = "[git-relay] "
+REPO_URL = "https://github.com/sunbines/git-relay"
+AUTHOR = "sunbines"
 CWD_MARK = "__GR_CWD__"
 
 # The Options dialog keeps the native light theme, so it reads as a normal
@@ -100,7 +106,7 @@ def _split_args(line: str) -> list[str]:
         else:
             buf.append(ch)
     if quote:
-        raise ValueError("引号未闭合")
+        raise ValueError("unterminated quote")
     if buf:
         out.append("".join(buf))
     return out
@@ -139,18 +145,18 @@ _CLONE_IGNORED = {
     "--verbose", "-v", "--no-tags", "--tags",
 }
 _GIT_RELAY_USAGE = (
-    "用法：git-relay [-c CONFIG] [--ssh-backend auto|openssh|paramiko] "
-    "[--verbose] <子命令>\n"
+    "Usage: git-relay [-c CONFIG] [--ssh-backend auto|openssh|paramiko] "
+    "[--verbose] <subcommand>\n"
     "  clone <url> [dest] [--depth N] [--branch B] "
     "[--recurse-submodules] [--jobs N] [--dry-run]\n"
     "  submodules [dest] [--jobs N] [--dry-run]\n"
     "  fetch | pull | push [dest] [--branch B] [--remote NAME] "
     "[--mode relay|direct] [--dry-run]\n"
-    "  check                     检查本机/远端依赖与 SSH 连通性\n"
-    "  config                    打印当前生效配置\n"
+    "  check                     check local/remote tools and the SSH connection\n"
+    "  config                    print the effective configuration\n"
     "  history [-n N] [--clear] [--path]\n"
     "  --version | --help\n"
-    "例：git-relay clone --depth 1 https://github.com/ceph/ceph.git ceph\n"
+    "Example: git-relay clone --depth 1 https://github.com/ceph/ceph.git ceph\n"
     "    git-relay pull ceph --branch main\n")
 
 
@@ -181,7 +187,7 @@ def _split_flags(argv: list[str], value_flags: set[str],
             else:
                 index += 1
                 if index >= len(argv):
-                    raise ValueError(f"{name} 缺少参数值")
+                    raise ValueError(f"{name} requires a value")
                 value = argv[index]
             flags[name] = value
         elif name in switches:
@@ -222,22 +228,22 @@ def _parse_clone_args(argv: list[str]) -> dict | None:
             else:
                 index += 1
                 if index >= len(argv):
-                    raise ValueError(f"{name} 缺少参数值")
+                    raise ValueError(f"{name} requires a value")
                 value = argv[index]
             if key == "depth":
                 try:
                     parsed["depth"] = int(value)
                 except ValueError:
-                    raise ValueError(f"--depth 需要整数：{value}")
+                    raise ValueError(f"--depth expects an integer: {value}")
                 if parsed["depth"] < 0:
-                    raise ValueError("--depth 不能为负数")
+                    raise ValueError("--depth cannot be negative")
             elif key == "jobs":
                 try:
                     parsed["jobs"] = int(value)
                 except ValueError:
-                    raise ValueError(f"-j/--jobs 需要整数：{value}")
+                    raise ValueError(f"-j/--jobs expects an integer: {value}")
                 if parsed["jobs"] < 1:
-                    raise ValueError("jobs 必须大于 0")
+                    raise ValueError("jobs must be greater than 0")
             else:
                 parsed["branch"] = value
         elif name in _CLONE_SWITCHES:
@@ -250,7 +256,7 @@ def _parse_clone_args(argv: list[str]) -> dict | None:
             return None
         index += 1
     if not positional:
-        raise ValueError("用法：git-relay clone <url> [dest] [--depth N] "
+        raise ValueError("usage: git-relay clone <url> [dest] [--depth N] "
                          "[--branch B] [--recurse-submodules]")
     if len(positional) > 2:
         return None
@@ -588,17 +594,18 @@ class RelayGUI:
         self._setup_fonts()
         self._build_vars()
         self._build()
+        self.about_win: tk.Toplevel | None = None
         self._build_menu()
         self._build_options()
         self._apply_config()
-        # Started inside a repository ("Open git-relay here" on a repo folder):
+        # Started inside a repository ("Open git-relay Bash here" on a repo folder):
         # fetch / pull / push can be used straight away.
         if (self.cwd / ".git").exists():
             self.dest_var.set(str(self.cwd))
         self.root.protocol("WM_DELETE_WINDOW", self._on_close)
         self._write_banner()
         if self.startup_error:
-            self._append(f"[错误] 配置读取失败：{self.startup_error}\n")
+            self._append(f"[git-relay] error: failed to read the config: {self.startup_error}\n")
         self.cmd_entry.focus_set()
         # The windowed build has no console, so Tk's default handler would drop
         # callback tracebacks and a failed command would look like nothing ran.
@@ -611,8 +618,8 @@ class RelayGUI:
         """Write an unhandled Tk callback error into the terminal."""
         message = f"{exc_type.__name__}: {exc_value}"
         try:
-            self._append(f"[错误] 内部异常：{message}\n")
-            self.status_var.set("失败")
+            self._append(f"[git-relay] error: internal error: {message}\n")
+            self.status_var.set("failed")
         except tk.TclError:
             pass
 
@@ -636,14 +643,14 @@ class RelayGUI:
         self._relay_active = False
         self._shell_proc = None
         self._set_buttons(True)
-        self._append("[git-relay] 上一个任务已结束但状态未复位，已自动恢复\n")
+        self._append("[git-relay] the previous task had finished but the UI was not reset; recovered\n")
         self._refresh_prompt()
         return True
 
     def _refuse_busy(self) -> None:
         """Tell the user a task is still running, in the log and the status bar."""
-        self._append("[警告] 有任务正在运行，请等待完成（Ctrl+C 可中断）\n")
-        self.status_var.set("有任务正在运行 · Ctrl+C 中断")
+        self._append("[git-relay] warning: a task is still running, wait for it to finish (Ctrl+C interrupts)\n")
+        self.status_var.set("task running · Ctrl+C to interrupt")
 
     # ---------- Fonts and state variables ----------
 
@@ -829,7 +836,7 @@ class RelayGUI:
         status.grid(row=3, column=0, sticky="ew", pady=(2, 0))
         tk.Label(status, textvariable=self.status_var, bg=BG, fg=FG,
                  font=self.mono_small).pack(side="left")
-        tk.Label(status, text="help  ·  右键 → Options", bg=BG, fg=DIM,
+        tk.Label(status, text="help  ·  right-click -> Options", bg=BG, fg=DIM,
                  font=self.mono_small).pack(side="right")
 
     # ---------- Context menu (native light menu) ----------
@@ -882,21 +889,25 @@ class RelayGUI:
         # Borrow the theme background so the dialog matches native light windows.
         dialog_bg = style.lookup("TFrame", "background") or LIGHT_BG
         win.configure(bg=dialog_bg)
-        win.geometry("780x450")
-        win.minsize(720, 450)
         win.withdraw()
         win.transient(self.root)
         win.protocol("WM_DELETE_WINDOW", self._cancel_options)
         win.columnconfigure(0, weight=1)
-        win.rowconfigure(0, weight=1)
 
         body = ttk.Frame(win, padding=(16, 12))
         body.grid(row=0, column=0, sticky="nsew")
         body.columnconfigure(0, weight=1)
 
         remote = self._section(body, 0, "Remote")
+        # The test button sits beside the Host field: it is about the values
+        # typed in this section, and the bottom row keeps only About, Save,
+        # Cancel and Apply.
         self.host_entry = self._field(
-            remote, 0, "Host", self.host_var, span=3)
+            remote, 0, "Host", self.host_var, span=2)
+        self.test_button = self._button(
+            remote, "Test connection", self._test_connection)
+        self.test_button.grid(
+            row=0, column=3, sticky="w", padx=(10, 0), pady=4)
         self._field(remote, 1, "Port", self.port_var, width=8)
         self._field(remote, 1, "User", self.user_var, col=2, entry_col=3)
         self.password_entry = self._field(
@@ -912,37 +923,52 @@ class RelayGUI:
         self._choice(remote, ("auto", "paramiko", "openssh"),
                      self.backend_var).grid(
             row=4, column=1, columnspan=3, sticky="w", pady=4)
-        self._hint(remote, "密码登录建议 paramiko；密钥登录可用 openssh", 5)
+        self._hint(remote, "Password login: prefer paramiko. Key login: auto or openssh.", 5)
 
         # Clone options other than the download directory (url / dest /
         # depth / branch / mode) are no longer form fields: cloning is driven
         # from the terminal with `git-relay clone ...`.
 
-        local = self._section(body, 1, "保存目录")
+        local = self._section(body, 1, "Download directory")
         self._field(local, 0, "Directory", self.dir_var, span=2)
         self._button(local, "Browse...", self._browse_dir).grid(
             row=0, column=3, sticky="w", padx=(10, 0), pady=4)
-        self._hint(local, "git-relay clone 省略目标目录时，仓库下载到 "
-                          "<保存目录>/<仓库名>；留空则用当前目录", 1)
+        # Two lines: one long line made the dialog wider than its controls.
+        self._hint(local, "Without a target directory, git-relay clone downloads to\n"
+                          "<download directory>/<repository name>; empty means the "
+                          "current directory", 1)
 
-        # Show the result right above the buttons: the dialog covers the log,
+        # Show the result above the buttons: the dialog covers the log,
         # so anything written there reads as "the click did nothing".
         self.options_status = ttk.Label(
             body, text="", anchor="w", foreground=LIGHT_DIM)
         self.options_status.grid(row=2, column=0, sticky="ew", pady=(10, 0))
 
+        # Bottom row as in Git Bash's Options dialog: About on the left, and
+        # Save (apply and close) / Cancel (discard and close) / Apply (apply,
+        # keep the dialog open) grouped on the right.
         buttons = ttk.Frame(body)
         buttons.grid(row=3, column=0, sticky="ew", pady=(8, 0))
+        self._button(buttons, "About...", self._show_about).pack(side="left")
+        actions = ttk.Frame(buttons)
+        actions.pack(side="right")
+        self._button(actions, "Save", self._save_and_close).pack(
+            side="left", padx=(0, 8))
+        self._button(actions, "Cancel", self._cancel_options).pack(
+            side="left", padx=(0, 8))
         self.save_button = self._button(
-            buttons, "Apply", self._save_settings, accent=True)
+            actions, "Apply", self._save_settings, accent=True)
         self.save_button.pack(side="left")
-        self.test_button = self._button(
-            buttons, "Test connection", self._test_connection)
-        self.test_button.pack(side="left", padx=(8, 0))
-        self._button(buttons, "Close", self._cancel_options).pack(
-            side="right")
 
         win.bind("<Escape>", lambda _event: self._cancel_options())
+        # Size the dialog to what its controls ask for. A fixed height left an
+        # empty band under the buttons once the clone fields were removed, and a
+        # resizable one let the user stretch that band even further. The width
+        # only grows beyond the preferred value when the controls need it.
+        win.update_idletasks()
+        width = max(780, win.winfo_reqwidth())
+        win.geometry(f"{width}x{win.winfo_reqheight()}")
+        win.resizable(False, False)
         self.options_win = win
 
     @staticmethod
@@ -971,8 +997,10 @@ class RelayGUI:
 
     def _options_status_hint(self) -> str:
         """Neutral hint shown at the bottom of the Options dialog."""
-        return (f"配置文件：{self.config_path}"
-                "    ·    Apply 保存，Close 放弃未应用的修改")
+        # The config path is left to the About window: here it pushed this
+        # line past the dialog's right edge.
+        return ("Save applies and closes    ·    Apply applies without closing"
+                "    ·    Cancel discards your changes")
 
     def _set_options_status(self, text: str, error: bool = False,
                             neutral: bool = False) -> None:
@@ -1047,7 +1075,7 @@ class RelayGUI:
             if args:
                 self.url_var.set(args[0])
             elif not self.url_var.get().strip():
-                self._append("[错误] 用法：clone <url> [dest]\n")
+                self._append("[git-relay] error: usage: clone <url> [dest]\n")
                 return
             if len(args) > 1:
                 self.dest_var.set(args[1])
@@ -1075,7 +1103,7 @@ class RelayGUI:
         elif cmd in ("shell", "sh", "exec"):
             target = " ".join(parts[1:]) if args else ""
             if not target:
-                self._append("[错误] 用法：shell <命令>\n")
+                self._append("[git-relay] error: usage: shell <command>\n")
             else:
                 self._run_shell(target)
         elif cmd in ("exit", "quit"):
@@ -1135,7 +1163,7 @@ class RelayGUI:
         if self.running or self.shell_running:
             # An idle-looking prompt invites commands that would be refused,
             # so the busy state is spelled out where the user is looking.
-            prompt += f" (运行中 {self._elapsed()}s · Ctrl+C 中断)"
+            prompt += f" (running {self._elapsed()}s · Ctrl+C to interrupt)"
         self.prompt_var.set(prompt)
 
     def _elapsed(self) -> int:
@@ -1181,7 +1209,7 @@ class RelayGUI:
                 proc = subprocess.Popen(argv, **kwargs)
             except OSError as exc:
                 self.shell_queue.put(
-                    ("error", f"无法启动 shell: {exc}"))
+                    ("error", f"cannot start the shell: {exc}"))
                 return
             self._shell_proc = proc
             decoder = codecs.getincrementaldecoder(self.shell_encoding)(
@@ -1269,7 +1297,7 @@ class RelayGUI:
         if self.shell_progress:
             self.status_var.set(f"{self.shell_progress}  ·  {elapsed}s")
         else:
-            self.status_var.set(f"运行中 {elapsed}s  ·  {self.shell_command[:48]}")
+            self.status_var.set(f"running {elapsed}s  ·  {self.shell_command[:48]}")
 
     def _poll_shell(self) -> None:
         """Drain shell output on the Tk event loop and detect completion."""
@@ -1279,8 +1307,8 @@ class RelayGUI:
             # A dead poll loop would never reschedule itself, leaving the run
             # flags set and every later command silently refused.
             self._append(
-                f"[错误] 输出处理异常：{type(exc).__name__}: {exc}\n")
-            self.status_var.set("失败")
+                f"[git-relay] error: output handling failed: {type(exc).__name__}: {exc}\n")
+            self.status_var.set("failed")
             self._finish_run_state()
 
     def _finish_run_state(self) -> None:
@@ -1325,7 +1353,7 @@ class RelayGUI:
                 self._set_buttons(True)
                 ok = not failed and payload in (0, None)
                 self.status_var.set(
-                    self._pending_success if ok else "失败")
+                    self._pending_success if ok else "failed")
                 self._refresh_prompt()
             elif not self.running:
                 self.status_var.set("ready")
@@ -1415,7 +1443,7 @@ class RelayGUI:
                 args[1].lower() in ("1", "on", "true", "yes", "y"))
             self._append(f"recurse-submodules = {self.recurse_var.get()}\n")
             return
-        self._append(f"未知配置项：{key}\n")
+        self._append(f"unknown setting: {key}\n")
 
     def _print_config(self) -> None:
         """Print current settings with the password masked."""
@@ -1433,7 +1461,7 @@ class RelayGUI:
             f"branch    = {self.branch_var.get() or '(default)'}",
             f"recurse   = {self.recurse_var.get()}",
             f"mode      = {self.mode_var.get()}",
-            f"dir       = {self.dir_var.get() or '(当前目录)'}",
+            f"dir       = {self.dir_var.get() or '(current directory)'}",
             f"config    = {self.config_path}",
         ]
         self._append("\n".join(lines) + "\n")
@@ -1441,38 +1469,38 @@ class RelayGUI:
     def _help(self) -> None:
         """Print the built-in command reference."""
         self._append(
-            "内置命令：\n"
-            "  help                     显示本帮助（bash 内置帮助用 !help）\n"
-            "  check | test             测试中转主机连接\n"
-            "  clone <url> [dest]       克隆仓库（dest 省略时自动推导）\n"
-            "  fetch | pull | push      同步 dest 指向的已有仓库\n"
-            "  cd [path]                切换目录（进入仓库时同步 dest，支持 cd -）\n"
-            "  pwd                      打印当前目录\n"
-            "  set <key> [value]        查看或设置配置项\n"
-            "  config                   打印当前配置\n"
-            "  save                     写入配置文件（不含密码）\n"
-            "  options                  打开设置窗口（也可右键 → Options）\n"
-            "  clear | cls              清屏\n"
-            "  exit | quit              退出\n"
-            "  shell <命令>             交给 shell 执行\n"
-            "  git-relay <子命令>       中转命令，参数与命令行版一致\n"
+            "Built-in commands:\n"
+            "  help                     show this help (bash's own help: !help)\n"
+            "  check | test             test the connection to the relay host\n"
+            "  clone <url> [dest]       clone a repository (dest is derived when omitted)\n"
+            "  fetch | pull | push      sync an existing repository (dest)\n"
+            "  cd [path]                change directory (entering a repo syncs dest; cd - works)\n"
+            "  pwd                      print the working directory\n"
+            "  set <key> [value]        show or change a setting\n"
+            "  config                   print the current settings\n"
+            "  save                     write the config file (password excluded)\n"
+            "  options                  open the Options window (or right-click -> Options)\n"
+            "  clear | cls              clear the screen\n"
+            "  exit | quit              exit\n"
+            "  shell <command>          run a command in the shell\n"
+            "  git-relay <subcommand>   relay commands, same arguments as the command line\n"
             "     clone <url> [dest] [--depth N] [--branch B] "
             "[--recurse-submodules] [--jobs N] [--dry-run]\n"
             "     submodules [dest] | fetch | pull | push [dest] "
             "[--branch B] [--remote NAME] [--mode relay|direct]\n"
             "     check | config | history [-n N] [--clear] [--path] | "
             "--version\n"
-            "     全局参数：-c CONFIG  --ssh-backend auto|openssh|paramiko  "
+            "     global options: -c CONFIG  --ssh-backend auto|openssh|paramiko  "
             "--verbose\n"
-            "  git clone <url>          原生 git 直连（不走中转）\n"
-            "其它命令直接交给 Git Bash 执行，例如：\n"
+            "  git clone <url>          plain git, direct connection (no relay)\n"
+            "Other commands are handed to Git Bash, for example:\n"
             "  ls  ll  cat  less  grep  find  cp  mv  rm  mkdir  touch  chmod\n"
             "  git  ssh  scp  tar  unzip  curl  make  python  ps  kill  which\n"
-            "  支持管道与重定向：ls -la | grep txt > out.txt\n"
-            "  git clone/fetch/pull/push 自动加 --progress，进度显示在左下状态栏\n"
-            "  与内置命令同名时用 ! 强制走 bash，如 !test -f a.txt\n"
-            "可用配置项：host port user password key backend url dest "
-            "depth branch recurse mode\n")
+            "  pipes and redirection work: ls -la | grep txt > out.txt\n"
+            "  git clone/fetch/pull/push get --progress; progress is shown in the status bar\n"
+            "  prefix a built-in name with ! to force bash, e.g. !test -f a.txt\n"
+            "Settings: host port user password key backend url dest depth branch "
+            "recurse mode\n")
 
     # ---------- History and clipboard ----------
 
@@ -1538,7 +1566,7 @@ class RelayGUI:
             self._copy_text(text)
         elif self._interrupt_shell():
             self._append("^C\n")
-            self.status_var.set("已中断")
+            self.status_var.set("interrupted")
         else:
             # Nothing selected and nothing running: behave like ^C on an empty prompt.
             self._append(f"{self.prompt_var.get()} {self.cmd_var.get()}^C\n")
@@ -1561,8 +1589,9 @@ class RelayGUI:
         self._append(
             f"git-relay {VERSION} - MINGW64 terminal UI\n"
             f"shell: {self.shell_exe}\n"
-            "输入命令：内置命令见 help，其余交给 bash（ls / cat / grep / git / ssh ...）。\n"
-            "服务器与克隆参数在 右键 → Options。\n"
+            "Type a command: built-ins are listed by help, everything else goes to bash "
+            "(ls / cat / grep / git / ssh ...).\n"
+            "Server and clone settings: right-click -> Options.\n"
             "\n")
 
     @staticmethod
@@ -1575,12 +1604,14 @@ class RelayGUI:
                 or body.startswith("$ ")
                 or body.startswith("=== ")):
             return "prompt"
-        if ("[错误]" in body or "error:" in low or "fatal:" in low
-                or "失败" in body or "traceback" in low):
+        if (body.startswith(LOG_PREFIX + "error:") or "error:" in low
+                or "fatal:" in low or "failed" in low
+                or "traceback" in low):
             return "error"
-        if "warning" in low or "[警告]" in body or "重试" in body:
+        if ("warning" in low or body.startswith(LOG_PREFIX + "warning:")
+                or "retry" in low):
             return "warn"
-        if ("完成" in body or "通过" in body or "已保存" in body
+        if ("done" in low or "passed" in low or "saved" in low
                 or "already up to date" in low or "success" in low):
             return "ok"
         if body.startswith("[gui]") or body.startswith("#"):
@@ -1627,8 +1658,8 @@ class RelayGUI:
 
     def _error(self, message: str) -> None:
         """Log an error line and flag the status bar as failed."""
-        self._append(f"[错误] {message}\n")
-        self.status_var.set("失败")
+        self._append(f"[git-relay] error: {message}\n")
+        self.status_var.set("failed")
 
     # ---------- Config and task orchestration ----------
 
@@ -1657,7 +1688,7 @@ class RelayGUI:
         """Fill the fields from memory and report which config file is loaded."""
         self._fill_fields_from_memory()
         if self.remote.host and self.remote.user:
-            self.status_var.set(f"已加载 {self.config_path}")
+            self.status_var.set(f"loaded {self.config_path}")
 
     def _toggle_password(self) -> None:
         """Show or mask the password entry."""
@@ -1668,7 +1699,7 @@ class RelayGUI:
         """Let the user pick a private key file."""
         initial = Path.home() / ".ssh"
         path = filedialog.askopenfilename(
-            title="选择 SSH 私钥", parent=self.options_win,
+            title="Select SSH private key", parent=self.options_win,
             initialdir=str(initial) if initial.is_dir() else str(Path.home()))
         if path:
             self.key_var.set(path)
@@ -1677,7 +1708,7 @@ class RelayGUI:
         """Let the user pick the directory clones are saved under."""
         initial = Path(self.options.download_dir or "").expanduser()
         path = filedialog.askdirectory(
-            title="选择保存目录", parent=self.options_win,
+            title="Select download directory", parent=self.options_win,
             initialdir=(str(initial) if initial.is_dir()
                         else str(Path.home())))
         if path:
@@ -1700,7 +1731,7 @@ class RelayGUI:
                 try:
                     candidate.mkdir(parents=True, exist_ok=True)
                 except OSError as exc:
-                    raise RelayError(f"无法创建保存目录 {candidate}：{exc}")
+                    raise RelayError(f"cannot create the download directory {candidate}: {exc}")
                 return candidate
         return self.cwd
 
@@ -1709,7 +1740,7 @@ class RelayGUI:
         try:
             port = int(self.port_var.get().strip())
         except ValueError:
-            raise RelayError("端口必须是整数")
+            raise RelayError("port must be an integer")
         remote = Remote(
             host=self.host_var.get().strip(),
             user=self.user_var.get().strip(),
@@ -1726,15 +1757,15 @@ class RelayGUI:
         try:
             depth = int(self.depth_var.get().strip())
         except ValueError:
-            raise RelayError("克隆深度必须是整数")
+            raise RelayError("clone depth must be an integer")
         if depth < 0:
-            raise RelayError("克隆深度不能为负数")
+            raise RelayError("clone depth cannot be negative")
         download_dir = self.dir_var.get().strip()
         if download_dir:
             target = Path(download_dir).expanduser()
             if not target.is_absolute():
                 raise RelayError(
-                    f"保存目录必须是绝对路径：{download_dir}")
+                    f"the download directory must be an absolute path: {download_dir}")
             download_dir = str(target)
         return replace(
             self.options,
@@ -1748,8 +1779,8 @@ class RelayGUI:
         """Return GitOptions carrying the mode selected in the dialog."""
         return replace(self.git, mode=self.mode_var.get() or "relay")
 
-    def _save_settings(self) -> None:
-        """Validate and persist the config, deliberately leaving the password out."""
+    def _save_settings(self) -> bool:
+        """Validate and persist the config, leaving the password out; True on success."""
         try:
             remote = self._remote_from_fields()
             options = self._options_from_fields()
@@ -1758,16 +1789,22 @@ class RelayGUI:
             # GIT_RELAY_PASSWORD.
             save_config(self.config_path, remote, options, git)
         except Exception as exc:
-            self._set_options_status(f"保存失败：{exc}", error=True)
-            self._error(f"保存失败：{exc}")
-            return
+            self._set_options_status(f"Save failed: {exc}", error=True)
+            self._error(f"cannot save the settings: {exc}")
+            return False
         # Publish to memory as well: on Close, _fill_fields_from_memory would
         # otherwise write the old values back and the edit would look unsaved.
         self.remote, self.options, self.git = remote, options, git
         self._refresh_prompt()
-        self._set_options_status(f"已保存到 {self.config_path}")
-        self._append(f"[gui] 已保存配置（不含密码）：{self.config_path}\n")
-        self.status_var.set("设置已保存；密码不会被写入文件")
+        self._set_options_status(f"Saved to {self.config_path}")
+        self._append(f"[gui] settings saved (password not stored): {self.config_path}\n")
+        self.status_var.set("settings saved; the password is not written to disk")
+        return True
+
+    def _save_and_close(self) -> None:
+        """Save button: apply the settings and close the dialog when that worked."""
+        if self._save_settings():
+            self._hide_options()
 
     def _test_connection(self) -> None:
         """Validate the fields, then run the connection check as a background task."""
@@ -1776,18 +1813,138 @@ class RelayGUI:
         except RelayError as exc:
             # The Options dialog covers the terminal, so the log alone would
             # read as "the click did nothing": say it in a popup as well.
-            self._error(f"配置错误：{exc}")
-            self._popup("测试连接", f"配置错误：{exc}", error=True)
+            self._error(f"invalid settings: {exc}")
+            self._popup("Test connection failed", f"Invalid settings: {exc}", error=True)
             return
         target = f"{remote.user}@{remote.host}:{remote.port}"
 
         def action() -> None:
             """Run check and turn a non-zero exit into a RelayError."""
             if check(remote, self.verbose) != 0:
-                raise RelayError(f"无法连接 {target}")
+                raise RelayError(f"cannot connect to {target}")
 
-        self._start_task("测试连接", action, "连接检查通过",
-                         notify=True, success_message=f"已连接 {target}")
+        self._start_task("Test connection", action, "connection check passed",
+                         notify=True, success_message=f"Connected to {target}")
+
+    def _open_repo(self) -> None:
+        """Open the project page; a missing browser must never break the app."""
+        try:
+            webbrowser.open(REPO_URL)
+        except Exception as exc:
+            self._append(f"[git-relay] error: cannot open a browser: {exc}\n")
+
+    @staticmethod
+    def _build_stamp() -> str:
+        """Return the build time of the frozen exe (empty when run from source)."""
+        if not getattr(sys, "frozen", False):
+            return ""
+        try:
+            return time.strftime(
+                "%Y-%m-%d %H:%M",
+                time.localtime(Path(sys.executable).stat().st_mtime))
+        except OSError:
+            return ""
+
+    def _about_lines(self) -> list[str]:
+        """Collect the facts shown in the About window, in mintty's layout."""
+        runtime = "Python " + sys.version.split()[0]
+        try:
+            runtime += ", Tk " + self.root.tk.call("info", "patchlevel")
+        except tk.TclError:
+            pass
+        try:
+            import paramiko
+            runtime += ", Paramiko " + paramiko.__version__
+        except Exception:
+            pass
+        stamp = self._build_stamp()
+        first = "git-relay " + VERSION + " ("
+        if stamp:
+            first += stamp + ", "
+        first += runtime + ") [" + platform.platform() + "] (PID " + str(os.getpid()) + ")"
+        return [
+            first,
+            "\N{COPYRIGHT SIGN} " + time.strftime("%Y") + " " + AUTHOR,
+            "License: not declared yet, see the project page.",
+            "Icon: Git logo by Jason Long, CC BY 3.0.",
+            "There is no warranty, to the extent permitted by law.",
+            "",
+            "Please report bugs or request enhancements through the issue",
+            "tracker on the git-relay project page located at",
+        ]
+
+    def _about_image(self):
+        """Load the app icon at about 32 px from the PNG entry of the .ico file."""
+        icon = _icon_path()
+        if icon is None:
+            return None
+        try:
+            data = icon.read_bytes()
+            count = struct.unpack_from("<H", data, 4)[0]
+            for index in range(count):
+                header = struct.unpack_from("<BBBBHHII", data, 6 + 16 * index)
+                size, offset = header[6], header[7]
+                chunk = data[offset:offset + size]
+                if chunk[:4] != b"\x89PNG":
+                    continue
+                image = tk.PhotoImage(
+                    data=base64.b64encode(chunk).decode("ascii"),
+                    format="png", master=self.root)
+                return image.subsample(max(1, image.width() // 32))
+        except (OSError, struct.error, tk.TclError):
+            pass
+        return None
+
+    def _show_about(self) -> None:
+        """Show the About window: version, build, platform, author and project page."""
+        try:
+            if self.about_win is not None and self.about_win.winfo_exists():
+                self.about_win.lift()
+                self.about_win.focus_force()
+                return
+        except tk.TclError:
+            pass
+        parent = self._popup_parent()
+        win = tk.Toplevel(parent)
+        self.about_win = win
+        win.title("About git-relay")
+        self._set_window_icon(win)
+        dialog_bg = ttk.Style(win).lookup("TFrame", "background") or LIGHT_BG
+        win.configure(bg=dialog_bg)
+        win.transient(parent)
+        win.resizable(False, False)
+
+        # Laid out like mintty's About box: icon on the left, the text block
+        # on the right, a single button at the bottom right.
+        body = ttk.Frame(win, padding=(14, 14, 14, 12))
+        body.grid(row=0, column=0, sticky="nsew")
+        image = self._about_image()
+        if image is not None:
+            # Tk drops an image as soon as no Python name refers to it, and a
+            # label only stores the image name, so keep one here or the icon
+            # shows up empty.
+            win.about_image = image
+            ttk.Label(body, image=image).grid(
+                row=0, column=0, sticky="nw", padx=(0, 16), pady=(2, 0))
+        ttk.Label(body, justify="left", text="\n".join(self._about_lines())).grid(
+            row=0, column=1, sticky="nw")
+        link = tk.Label(body, text=REPO_URL, bg=dialog_bg, fg="#0645AD",
+                        cursor="hand2")
+        link.grid(row=1, column=1, sticky="w")
+        link.bind("<Button-1>", lambda _event: self._open_repo())
+        self._button(body, "I see", win.destroy, accent=True).grid(
+            row=2, column=0, columnspan=2, sticky="e", pady=(12, 0))
+        win.bind("<Return>", lambda _event: win.destroy())
+        win.bind("<Escape>", lambda _event: win.destroy())
+        # Centre on the parent window, then make it modal like a message box.
+        win.update_idletasks()
+        px, py = parent.winfo_rootx(), parent.winfo_rooty()
+        pw, ph = parent.winfo_width(), parent.winfo_height()
+        x = px + (pw - win.winfo_width()) // 2
+        y = py + (ph - win.winfo_height()) // 2
+        win.geometry(f"+{max(x, 0)}+{max(y, 0)}")
+        win.grab_set()
+        win.focus_force()
 
     def _popup_parent(self) -> tk.Misc:
         """Anchor popups to the Options dialog while it is on screen."""
@@ -1804,7 +1961,7 @@ class RelayGUI:
             show = messagebox.showwarning if error else messagebox.showinfo
             show(title, message, parent=self._popup_parent())
         except tk.TclError as exc:
-            self._append(f"[错误] 弹窗显示失败：{exc}\n")
+            self._append(f"[git-relay] error: cannot show the dialog: {exc}\n")
 
     # ---------- git-relay command ----------
 
@@ -1819,7 +1976,7 @@ class RelayGUI:
             if arg in ("-c", "--config"):
                 index += 1
                 if index >= len(args):
-                    self._append("[错误] -c/--config 需要配置文件路径\n")
+                    self._append("[git-relay] error: -c/--config needs a file path\n")
                     return
                 config_override = args[index]
             elif arg.startswith("--config="):
@@ -1827,7 +1984,7 @@ class RelayGUI:
             elif arg == "--ssh-backend":
                 index += 1
                 if index >= len(args):
-                    self._append("[错误] --ssh-backend 需要取值\n")
+                    self._append("[git-relay] error: --ssh-backend needs a value\n")
                     return
                 backend = args[index]
             elif arg.startswith("--ssh-backend="):
@@ -1849,7 +2006,7 @@ class RelayGUI:
         if backend:
             if backend not in ("auto", "openssh", "paramiko"):
                 self._append(
-                    "[错误] --ssh-backend 只能是 auto / openssh / paramiko\n")
+                    "[git-relay] error: --ssh-backend must be auto, openssh or paramiko\n")
                 return
             self.remote.backend = backend
             self.backend_var.set(backend)
@@ -1875,9 +2032,9 @@ class RelayGUI:
         elif sub in ("fetch", "pull", "push"):
             self._relay_sync(sub, tail)
         elif sub == "gui":
-            self._append("[git-relay] 已经在图形界面里了\n")
+            self._append("[git-relay] already running inside the GUI\n")
         else:
-            self._append(f"[错误] 未知子命令：{sub}\n")
+            self._append(f"[git-relay] error: unknown subcommand: {sub}\n")
             self._append(_GIT_RELAY_USAGE)
 
     def _load_config_from(self, path_text: str) -> bool:
@@ -1886,12 +2043,12 @@ class RelayGUI:
         try:
             remote, options, git = load_config(path)
         except (RelayError, OSError) as exc:
-            self._error(f"配置读取失败：{exc}")
+            self._error(f"failed to read the config: {exc}")
             return False
         self.remote, self.options, self.git = remote, options, git
         self.config_path = path
         self._apply_config()
-        self._append(f"[git-relay] 已切换配置文件：{path}\n")
+        self._append(f"[git-relay] switched to config file: {path}\n")
         return True
 
     def _relay_clone(self, argv: list[str]) -> None:
@@ -1901,24 +2058,24 @@ class RelayGUI:
         try:
             parsed = _parse_clone_args(argv)
         except ValueError as exc:
-            self._append(f"[错误] {exc}\n")
+            self._append(f"[git-relay] error: {exc}\n")
             return
         if parsed is None:
             self._append(
-                "[错误] git-relay clone 不支持这些参数；可用：<url> [dest] "
+                "[git-relay] error: git-relay clone does not accept these arguments; allowed: <url> [dest] "
                 "--depth N --branch B --recurse-submodules --jobs N "
                 "--dry-run\n"
-                "       要用原生 git 直连请敲 !git clone ...\n")
+                "       for a plain direct clone use !git clone ...\n")
             return
         if parsed["direct"]:
             self._append(
-                "[错误] git-relay clone 不支持 --direct；"
-                "要原生直连请敲 !git clone ...\n")
+                "[git-relay] error: git-relay clone does not accept --direct; "
+                "for a plain direct clone use !git clone ...\n")
             return
         if _is_local_repo_url(parsed["url"]):
             self._append(
-                "[错误] 本地路径不能走中转（远端主机看不到它）；"
-                "请用 !git clone ...\n")
+                "[git-relay] error: a local path cannot go through the relay "
+                "(the relay host cannot see it); use !git clone ...\n")
             return
         if self.running or self.shell_running:
             self._reset_stale_state()
@@ -1947,19 +2104,19 @@ class RelayGUI:
                                     self._default_clone_base())
             dest = Path(os.path.abspath(dest))
         except RelayError as exc:
-            self._error(f"配置错误：{exc}")
+            self._error(f"invalid settings: {exc}")
             return
         self.dest_var.set(str(dest))
         self.url_var.set(url)
         depth = f"--depth {options.depth} " if options.depth > 0 else ""
         self._append(
-            f"{LOG_PREFIX}{remote.user}@{remote.host} 下载 {url} "
-            f"{depth}→ 回传到 {dest}\n")
+            f"{LOG_PREFIX}{remote.user}@{remote.host} clones {url} "
+            f"{depth}-> streaming back to {dest}\n")
         self._start_relay(
-            f"克隆 {url}",
+            f"clone {url}",
             lambda: clone(url, dest, remote, options, self.verbose,
                           dry_run=dry_run),
-            f"克隆完成：{dest}")
+            f"clone done: {dest}")
 
     def _relay_submodules(self, argv: list[str]) -> None:
         """Run `git-relay submodules [dest] [--jobs N] [--dry-run]`."""
@@ -1967,11 +2124,11 @@ class RelayGUI:
             positional, flags, unknown = _split_flags(
                 argv, {"--jobs", "-j"}, {"--dry-run"})
         except ValueError as exc:
-            self._append(f"[错误] {exc}\n")
+            self._append(f"[git-relay] error: {exc}\n")
             return
         if unknown or len(positional) > 1:
             self._append(
-                "[错误] 用法：git-relay submodules [dest] [--jobs N] "
+                "[git-relay] error: usage: git-relay submodules [dest] [--jobs N] "
                 "[--dry-run]\n")
             return
         dest = self._dest_from_arg(positional[0] if positional else "")
@@ -1984,16 +2141,16 @@ class RelayGUI:
             if jobs is not None:
                 options.jobs = int(str(jobs))
             if options.jobs < 1:
-                raise RelayError("jobs 必须大于 0")
+                raise RelayError("jobs must be greater than 0")
         except (RelayError, ValueError) as exc:
-            self._error(f"配置错误：{exc}")
+            self._error(f"invalid settings: {exc}")
             return
         dry_run = bool(flags.get("--dry-run"))
         self._start_relay(
-            f"补齐子模块 {dest}",
+            f"submodules {dest}",
             lambda: fetch_submodules(dest, remote, options, self.verbose,
                                      dry_run),
-            f"子模块完成：{dest}")
+            f"submodules done: {dest}")
 
     def _relay_sync(self, kind: str, argv: list[str]) -> None:
         """Run `git-relay fetch|pull|push [dest]` with the CLI's flags."""
@@ -2001,16 +2158,16 @@ class RelayGUI:
             positional, flags, unknown = _split_flags(
                 argv, {"--branch", "--remote", "--mode"}, {"--dry-run"})
         except ValueError as exc:
-            self._append(f"[错误] {exc}\n")
+            self._append(f"[git-relay] error: {exc}\n")
             return
         if unknown or len(positional) > 1:
             self._append(
-                f"[错误] 用法：git-relay {kind} [dest] [--branch B] "
+                f"[git-relay] error: usage: git-relay {kind} [dest] [--branch B] "
                 "[--remote NAME] [--mode relay|direct] [--dry-run]\n")
             return
         mode = str(flags.get("--mode", ""))
         if mode and mode not in ("relay", "direct"):
-            self._append("[错误] --mode 只能是 relay 或 direct\n")
+            self._append("[git-relay] error: --mode must be relay or direct\n")
             return
         dest = self._dest_from_arg(positional[0] if positional else "")
         if dest is None:
@@ -2020,21 +2177,21 @@ class RelayGUI:
             options = self._options_from_fields()
             git = self._git_from_fields()
         except RelayError as exc:
-            self._error(f"配置错误：{exc}")
+            self._error(f"invalid settings: {exc}")
             return
         branch = str(flags.get("--branch", "")) or self.branch_var.get().strip()
         name = str(flags.get("--remote", ""))
         dry_run = bool(flags.get("--dry-run"))
         func = {"fetch": fetch_remote, "pull": pull_remote,
                 "push": push_remote}[kind]
-        names = {"fetch": "抓取", "pull": "拉取", "push": "推送"}
+        names = {"fetch": "fetch", "pull": "pull", "push": "push"}
         self.dest_var.set(str(dest))
         self._start_relay(
             f"{names[kind]} {dest}",
             lambda: func(dest, remote, options, git, branch=branch,
                          name=name, mode=mode, verbose=self.verbose,
                          dry_run=dry_run),
-            f"{names[kind]}完成：{dest}")
+            f"{names[kind]} done: {dest}")
 
     def _dest_from_arg(self, text: str) -> Path | None:
         """Resolve a dest argument, falling back to dest_var then the cwd."""
@@ -2047,7 +2204,7 @@ class RelayGUI:
             dest = Path(current).expanduser() if current else self.cwd
         dest = Path(os.path.abspath(dest))
         if not dest.exists():
-            self._error(f"本地仓库路径不存在：{dest}")
+            self._error(f"the local repository path does not exist: {dest}")
             return None
         return dest
 
@@ -2057,11 +2214,11 @@ class RelayGUI:
             _, flags, unknown = _split_flags(
                 argv, {"-n", "--limit"}, {"--clear", "--path"})
         except ValueError as exc:
-            self._append(f"[错误] {exc}\n")
+            self._append(f"[git-relay] error: {exc}\n")
             return
         if unknown:
             self._append(
-                "[错误] 用法：git-relay history [-n N] [--clear] [--path]\n")
+                "[git-relay] error: usage: git-relay history [-n N] [--clear] [--path]\n")
             return
         path = relay_history.history_path()
         if flags.get("--path"):
@@ -2071,9 +2228,9 @@ class RelayGUI:
             removed = relay_history.clear(path)
             if removed:
                 self._append(
-                    f"[git-relay] 已删除 {removed} 条历史：{path}\n")
+                    f"[git-relay] removed {removed} history entries: {path}\n")
             else:
-                self._append("[git-relay] 历史已经是空的\n")
+                self._append("[git-relay] history is already empty\n")
             return
         limit = 0
         raw = flags.get("-n", flags.get("--limit"))
@@ -2081,13 +2238,13 @@ class RelayGUI:
             try:
                 limit = int(str(raw))
             except ValueError:
-                self._append(f"[错误] -n 需要整数：{raw}\n")
+                self._append(f"[git-relay] error: -n expects an integer: {raw}\n")
                 return
         else:
             limit = relay_history.DEFAULT_SHOW
         items = relay_history.recent(limit if limit > 0 else 0, path)
         if not items:
-            self._append("[git-relay] 还没有历史记录，先跑一条命令吧\n")
+            self._append("[git-relay] no history yet, run a command first\n")
             return
         for stamp, command in items:
             self._append(f"{stamp}  git-relay {command}\n")
@@ -2099,13 +2256,13 @@ class RelayGUI:
             options = self._options_from_fields()
             url = self.url_var.get().strip()
             if not url:
-                raise RelayError("请填写仓库 URL")
+                raise RelayError("the repository URL is required")
             dest_text = self.dest_var.get().strip()
             dest = resolve_dest(url, dest_text,
                                 replace(options, download_dir=""),
                                 self._default_clone_base())
         except RelayError as exc:
-            self._error(f"配置错误：{exc}")
+            self._error(f"invalid settings: {exc}")
             return
         self.dest_var.set(str(dest))
 
@@ -2113,7 +2270,7 @@ class RelayGUI:
             """Perform the clone; progress is reported through the log queue."""
             clone(url, dest, remote, options, self.verbose, dry_run=False)
 
-        self._start_task("克隆仓库", action, f"克隆完成：{dest}")
+        self._start_task("Clone", action, f"clone done: {dest}")
 
     def _start_sync(self, kind: str) -> None:
         """Run fetch, pull or push as a background task."""
@@ -2128,22 +2285,22 @@ class RelayGUI:
             dest = Path(os.path.abspath(dest))
             if not (dest / ".git").exists():
                 raise RelayError(
-                    f"当前目录不是 Git 仓库：{dest}（请先 cd 进入仓库，"
-                    "或用 git-relay fetch <dest>）")
+                    f"{dest} is not a Git repository (cd into the repository first, "
+                    "or pass it: git-relay fetch <dest>)")
         except RelayError as exc:
-            self._error(f"配置错误：{exc}")
+            self._error(f"invalid settings: {exc}")
             return
         branch = self.branch_var.get().strip()
         func = {"fetch": fetch_remote, "pull": pull_remote,
                 "push": push_remote}[kind]
-        names = {"fetch": "抓取", "pull": "拉取", "push": "推送"}
+        names = {"fetch": "fetch", "pull": "pull", "push": "push"}
 
         def action() -> None:
             """Call the selected sync operation with the current settings."""
             func(dest, remote, options, git, branch=branch,
                  verbose=self.verbose, dry_run=False)
 
-        self._start_task(names[kind], action, f"{names[kind]}完成：{dest}")
+        self._start_task(names[kind], action, f"{names[kind]} done: {dest}")
 
     def _start_task(self, name: str, action, success_status: str,
                     notify: bool = False, success_message: str = "") -> None:
@@ -2165,7 +2322,7 @@ class RelayGUI:
         self._task_output = []
         self._success_message = success_message
         self._set_buttons(False)
-        self.status_var.set(f"{name}进行中...")
+        self.status_var.set(f"{name} running...")
         self._refresh_prompt()
         self._append(f"\n=== {name} ===\n")
         self.log_queue = queue.Queue()
@@ -2212,7 +2369,7 @@ class RelayGUI:
         self.shell_pending = ""
         self.shell_progress = ""
         self.status_tick = time.monotonic()
-        self.status_var.set(f"{name}进行中...")
+        self.status_var.set(f"{name} running...")
         self._refresh_prompt()
         self._append(f"\n=== {name} ===\n")
         writer = StatusWriter(self.shell_queue)
@@ -2247,8 +2404,8 @@ class RelayGUI:
             self._drain_log()
         except Exception as exc:
             self._append(
-                f"[错误] 任务输出异常：{type(exc).__name__}: {exc}\n")
-            self.status_var.set("失败")
+                f"[git-relay] error: task output failed: {type(exc).__name__}: {exc}\n")
+            self.status_var.set("failed")
             self._finish_run_state()
 
     def _drain_log(self) -> None:
@@ -2288,16 +2445,16 @@ class RelayGUI:
     def _announce_result(self) -> None:
         """Pop up how the notified task ended, with its last output lines."""
         if self._task_failed:
-            title = f"{self._task_name}失败"
+            title = f"{self._task_name} failed"
             message = self._result_message
         else:
-            title = f"{self._task_name}成功"
+            title = f"{self._task_name} succeeded"
             message = self._success_message
         lines = [line.rstrip() for line in "".join(self._task_output).splitlines()
                  if line.strip()]
         if lines:
             message += "\n\n" + "\n".join(lines[-15:])
-        self._popup(title, message or "任务已结束", error=self._task_failed)
+        self._popup(title, message or "Task finished", error=self._task_failed)
 
     def _set_buttons(self, enabled: bool) -> None:
         """Enable or disable the task buttons while a job runs."""
@@ -2315,8 +2472,8 @@ class RelayGUI:
         if self.running and not self._closing_confirmed:
             # A second close during the same task exits without asking again.
             self._closing_confirmed = True
-            self.status_var.set("任务进行中，再次关闭将强制退出")
-            self._append("\n[警告] 任务仍在进行，再次点击关闭将退出。\n")
+            self.status_var.set("task still running; close again to force exit")
+            self._append("\n[git-relay] warning: a task is still running; closing again will exit.\n")
             return
         self.root.destroy()
 
@@ -2324,7 +2481,7 @@ class RelayGUI:
 def _resolve_start_dir(start_dir: Path | str | None) -> Path:
     """Pick the directory the terminal opens in.
 
-    The Explorer entry "Open git-relay here" passes the folder that was
+    The Explorer entry "Open git-relay Bash here" passes the folder that was
     right-clicked. A missing folder (it was renamed or deleted meanwhile)
     is not an error: the terminal then opens in the home directory.
     """

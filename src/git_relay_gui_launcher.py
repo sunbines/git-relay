@@ -32,7 +32,7 @@ def _report_error(exc: BaseException) -> None:
 
         # GUI apps have no console, so surface the error in a dialog instead.
         ctypes.windll.user32.MessageBoxW(
-            None, f"启动图形界面失败：\n\n{exc}", "git-relay", 0x10)
+            None, f"Failed to start the GUI:\n\n{exc}", "git-relay", 0x10)
     except Exception:
         # Not running on Windows; the log file remains the only report.
         pass
@@ -42,7 +42,7 @@ def main() -> int:
     """Start the GUI, reporting startup failures instead of crashing silently."""
     parser = argparse.ArgumentParser(add_help=False)
     parser.add_argument("-c", "--config")
-    # The folder to open in, passed by the Explorer entry "Open git-relay here".
+    # The folder to open in, passed by the Explorer entry "Open git-relay Bash here".
     parser.add_argument("directory", nargs="?")
     # Unknown arguments are ignored so launcher-only flags cannot break startup.
     args, _ = parser.parse_known_args()

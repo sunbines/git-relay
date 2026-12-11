@@ -419,5 +419,5 @@ AddonHostProgramNotFound=您选择的文件夹中无法找到 %1。%n%n您确定
 ; --- git-relay setup: its own messages, must match [CustomMessages] in packaging\git-relay.iss ---
 CloseAppFailed=git-relay 仍在运行，无法自动关闭。%n%n请先关闭它，然后重试。
 ShellMenuGroup=资源管理器右键菜单：
-ShellMenuTask=在右键菜单中添加“在此处打开 git-relay”
-ShellMenuOpen=在此处打开 git-relay
+ShellMenuTask=在右键菜单中添加“Open git-relay Bash here”
+ShellMenuOpen=Open git-relay Bash here

@@ -57,4 +57,4 @@ git-relay-gui          # Windows，或带桌面的 Linux
 - `git_relay_gui.py` 依赖 tkinter，只在 `git_relay.py` 的 `gui` 分支里延迟导入，Linux 命令行不会加载图形库。
 - 版本号只维护 `relay_common.py` 里的 `VERSION`，`pyproject.toml` 会自动读取。
 - pip 安装后这些模块会直接装进 site-packages 根目录（`git_relay`、`relay_common` 等），属于顶层模块，命名较通用；如果以后要长期发布到 PyPI，建议再收回到一个包目录里。
-- 面向用户的字符串是中文；注释和 docstring 用英文，和现有代码保持一致。
+- 终端输出、状态栏、帮助、提示/弹窗信息以及 Options、About 窗口一律用英文；注释和 docstring 用英文，和现有代码保持一致。

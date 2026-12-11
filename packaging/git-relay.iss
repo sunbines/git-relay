@@ -78,8 +78,9 @@ Name: "english"; MessagesFile: "compiler:Default.isl"
 
 [CustomMessages]
 english.CloseAppFailed=git-relay is still running and could not be closed automatically.%n%nClose it, then try again.
-english.ShellMenuGroup=Explorer context menu:/nenglish.ShellMenuTask=Add "Open git-relay here" to the Explorer context menu
-english.ShellMenuOpen=Open git-relay here
+english.ShellMenuGroup=Explorer context menu:
+english.ShellMenuTask=Add "Open git-relay Bash here" to the Explorer context menu
+english.ShellMenuOpen=Open git-relay Bash here
 
 [Tasks]
 ; Off by default: the Start Menu entry is always created, the desktop icon is opt-in.
@@ -105,7 +106,7 @@ Name: "{autodesktop}\{#AppName}"; Filename: "{app}\{#AppExe}"; Tasks: desktopico
 Filename: "{app}\{#AppExe}"; Description: "{cm:LaunchProgram,{#AppName}}"; Flags: nowait postinstall skipifsilent runasoriginaluser
 
 [Registry]
-; Explorer context menu "Open git-relay here": on a folder, and on the
+; Explorer context menu "Open git-relay Bash here": on a folder, and on the
 ; background of an open folder or the desktop (Directory\Background). %V is the
 ; folder that was right-clicked. The entries go next to the install: HKLM for
 ; "all users", HKCU for "me only". The deletekey lines remove the entries of
