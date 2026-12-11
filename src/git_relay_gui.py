@@ -812,7 +812,7 @@ class RelayGUI:
                show: str | None = None, col: int = 0,
                entry_col: int = 1) -> ttk.Entry:
         """Lay out a caption plus entry on one form row and return the entry."""
-        ttk.Label(parent, text=label).grid(
+        ttk.Label(parent, text=label, anchor="w").grid(
             row=row, column=col, sticky="w", padx=(0, 10), pady=4)
         entry = self._entry(parent, var, width=width, show=show)
         entry.grid(row=row, column=entry_col, columnspan=span,
@@ -1032,20 +1032,57 @@ class RelayGUI:
         body = ttk.Frame(win, padding=(14, 12))
         body.grid(row=0, column=0, sticky="nsew")
         body.columnconfigure(1, weight=1)
+        # Let the page list grow with the dialog: it ends flush with the
+        # bottom row instead of leaving an empty strip under "Window".
+        body.rowconfigure(0, weight=1)
 
-        # The page list on the left: one entry per settings page.
-        self.options_page_list = tk.Listbox(
-            body, activestyle="none", exportselection=False,
-            bg=LIGHT_LIST_BG, fg=LIGHT_FG, selectbackground=LIGHT_SELECT,
-            selectforeground=LIGHT_FG, relief="solid", bd=1,
-            highlightthickness=0, width=16, height=len(OPTIONS_PAGES),
-            font="TkDefaultFont")
-        self.options_page_list.grid(row=0, column=0, sticky="nw",
-                                    padx=(0, 14))
-        for name in OPTIONS_PAGES:
-            self.options_page_list.insert("end", name)
-        self.options_page_list.bind("<<ListboxSelect>>",
-                                    self._select_options_page)
+        # Page list on the left, drawn on a canvas to match mintty exactly: a
+        # vertical dotted rule with a dotted stub in front of every page name,
+        # the picked name sitting in a light box.
+        self.options_bg = LIGHT_LIST_BG
+        nav = tk.Frame(body, bg=LIGHT_LIST_BG, takefocus=1,
+                       relief="solid", bd=1, highlightthickness=0)
+        nav.grid(row=0, column=0, sticky="nsew", padx=(0, 16))
+        nav.columnconfigure(0, weight=1)
+        nav.rowconfigure(0, weight=1)
+        self.options_nav = nav
+        nav_font = tkfont.Font(font="TkDefaultFont")
+        row_height = 23
+        nav_top = 6
+        rule_x = 10
+        text_x = 34
+        widest = max(nav_font.measure(name) for name in OPTIONS_PAGES)
+        canvas = tk.Canvas(
+            nav, bg=LIGHT_LIST_BG, bd=0, highlightthickness=0, takefocus=0,
+            width=text_x + widest + 16,
+            height=nav_top + row_height * len(OPTIONS_PAGES) + 4)
+        canvas.grid(row=0, column=0, sticky="nsew")
+        canvas.configure(cursor="hand2")
+        self.options_nav_canvas = canvas
+        self.options_nav_metrics = (nav_top, row_height)
+        self.options_nav_rows: list[tuple[int, int]] = []
+        first_y = nav_top + row_height // 2
+        last_y = nav_top + row_height * (len(OPTIONS_PAGES) - 1) + row_height // 2
+        canvas.create_line(rule_x, first_y, rule_x, last_y,
+                           dash=(1, 2), fill=LIGHT_DIM)
+        for index, name in enumerate(OPTIONS_PAGES):
+            y = nav_top + index * row_height + row_height // 2
+            canvas.create_line(rule_x, y, text_x - 8, y,
+                               dash=(1, 2), fill=LIGHT_DIM)
+            box = canvas.create_rectangle(
+                text_x - 7, y - 10, text_x + nav_font.measure(name) + 7, y + 9,
+                fill=LIGHT_LIST_BG, outline="")
+            label = canvas.create_text(text_x, y, text=name, anchor="w",
+                                       fill=LIGHT_FG, font="TkDefaultFont")
+            self.options_nav_rows.append((label, box))
+        canvas.bind("<Button-1>", self._pick_options_page)
+        nav.bind("<Up>", lambda _event: self._select_options_page(
+            max(0, self.options_page_index - 1)))
+        nav.bind("<Down>", lambda _event: self._select_options_page(
+            min(len(OPTIONS_PAGES) - 1, self.options_page_index + 1)))
+        nav.bind("<Home>", lambda _event: self._select_options_page(0))
+        nav.bind("<End>", lambda _event: self._select_options_page(
+            len(OPTIONS_PAGES) - 1))
 
         # Every page sits in the same cell and is raised on top of the others:
         # switching pages never changes the dialog's size.
@@ -1090,8 +1127,7 @@ class RelayGUI:
 
         win.bind("<Escape>", lambda _event: self._cancel_options())
         self.options_page_index = 0
-        self.options_page_list.selection_set(0)
-        self._select_options_page()
+        self._select_options_page(0)
         # Size the dialog to what its controls ask for, then keep it fixed.
         win.update_idletasks()
         width = max(720, win.winfo_reqwidth())
@@ -1111,23 +1147,25 @@ class RelayGUI:
             remote, "Test connection", self._test_connection)
         self.test_button.grid(
             row=0, column=3, sticky="w", padx=(10, 0), pady=4)
-        self._field(remote, 1, "Port", self.port_var, width=8)
-        self._field(remote, 1, "User", self.user_var, col=2, entry_col=3)
+        # One setting per row: every caption sits in column 0 and its control
+        # starts in column 1, so the form reads top to bottom.
+        self._field(remote, 1, "Port", self.port_var, span=2)
+        self._field(remote, 2, "User", self.user_var, span=2)
         self.password_entry = self._field(
-            remote, 2, "Password", self.password_var, span=2, show="*")
+            remote, 3, "Password", self.password_var, span=2, show="*")
         self._check(remote, "Show password", self.show_password_var,
                     self._toggle_password).grid(
-            row=2, column=3, sticky="w", padx=(10, 0), pady=4)
-        self._field(remote, 3, "Private key", self.key_var, span=2)
-        self._button(remote, "Browse...", self._browse_key).grid(
             row=3, column=3, sticky="w", padx=(10, 0), pady=4)
+        self._field(remote, 4, "Private key", self.key_var, span=2)
+        self._button(remote, "Browse...", self._browse_key).grid(
+            row=4, column=3, sticky="w", padx=(10, 0), pady=4)
         self._label(remote, "Backend").grid(
-            row=4, column=0, sticky="w", padx=(0, 10), pady=4)
+            row=5, column=0, sticky="w", padx=(0, 10), pady=4)
         self._choice(remote, ("auto", "paramiko", "openssh"),
                      self.backend_var).grid(
-            row=4, column=1, columnspan=3, sticky="w", pady=4)
+            row=5, column=1, columnspan=3, sticky="w", pady=4)
         self._hint(remote, "Password login: prefer paramiko. "
-                           "Key login: auto or openssh.", 5)
+                           "Key login: auto or openssh.", 6)
 
         # Clone options other than the download directory (url / dest /
         # depth / branch / mode) are no longer form fields: cloning is driven
@@ -1211,16 +1249,27 @@ class RelayGUI:
         box.bind("<FocusOut>", lambda _event: command())
         return box
 
-    def _select_options_page(self, event=None) -> None:
-        """Raise the page picked in the list on the left."""
-        selection = self.options_page_list.curselection()
-        if not selection:
-            return
-        # The last entry wins: a programmatic multi-select must not raise an
-        # older page, while a normal click only ever selects one row.
-        index = max(0, min(len(OPTIONS_PAGES) - 1, int(selection[-1])))
-        self.options_page_index = index
-        self.options_pages[OPTIONS_PAGES[index]].tkraise()
+    def _select_options_page(self, index: int | None = None) -> None:
+        """Highlight one page in the list on the left and raise its panel."""
+        if index is not None:
+            self.options_page_index = max(
+                0, min(len(OPTIONS_PAGES) - 1, int(index)))
+        for position, rows in enumerate(self.options_nav_rows):
+            selected = position == self.options_page_index
+            # Only the name sits in the box: the dotted rule keeps the panel
+            # colour, exactly as in mintty's own options dialog.
+            self.options_nav_canvas.itemconfigure(
+                rows[1],
+                fill=LIGHT_SELECT if selected else self.options_bg)
+        self.options_pages[OPTIONS_PAGES[self.options_page_index]].tkraise()
+
+    def _pick_options_page(self, event) -> None:
+        """Switch to the page whose row was clicked in the dotted list."""
+        top, row_height = self.options_nav_metrics
+        index = (event.y - top) // row_height
+        if 0 <= index < len(OPTIONS_PAGES):
+            self._select_options_page(int(index))
+            self.options_nav.focus_set()
 
     @staticmethod
     def _set_window_icon(window: tk.Tk | tk.Toplevel) -> None:
@@ -1243,7 +1292,7 @@ class RelayGUI:
         if OPTIONS_PAGES[self.options_page_index] == "Connection":
             self.host_entry.focus_set()
         else:
-            self.options_page_list.focus_set()
+            self.options_nav.focus_set()
 
     def _hide_options(self) -> None:
         """Withdraw the dialog and hand focus back to the command entry."""

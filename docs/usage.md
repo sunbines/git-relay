@@ -73,7 +73,7 @@ git-relay history -n 20
 
 ### 设置
 
-右键任意位置唤出菜单，选 **Options** 打开设置窗口。窗口左侧是页面列表，右侧是对应页面的表单，点列表或按上下键切换，切页不改变窗口大小：
+右键任意位置唤出菜单，选 **Options** 打开设置窗口。窗口左侧是页面列表（每项前面带点状引导线，选中的页名高亮，整块在栏内居中），右侧是对应页面的表单，点页名或按上下键、Home / End 切换，切页不改变窗口大小：
 
 - **Connection**：连接信息 `host`、`port`、`user`、`password`（或 `key`、`backend`），以及**下载目录**（点 **Browse...** 选择，必须是绝对路径）。字段名是英文（Host、Port、User、Password、Private key、Backend）。**[ Test connection ]**（在 Host 输入框右侧）测试连接。
 - **Appearance**：**Prompt color** 下拉里有 Green / Cyan / Amber / Yellow / White / Magenta / Blue / Red，选 **Custom...** 可以打开系统调色板自选，右侧色块是预览。只改提示符（含回显行和光标），其余终端颜色保持 mintty 配色。
