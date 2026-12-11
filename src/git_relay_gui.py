@@ -28,7 +28,8 @@ from dataclasses import replace
 from pathlib import Path
 
 import tkinter as tk
-from tkinter import filedialog, font as tkfont, messagebox, ttk
+from tkinter import (
+    colorchooser, filedialog, font as tkfont, messagebox, ttk)
 
 from relay_common import (
     DEFAULT_CONFIG,
@@ -51,6 +52,7 @@ from relay_ops import (
 )
 from relay_ssh import validate_remote
 import relay_history
+from toml_parse import parse_toml
 
 
 # Default mintty look: solid black background, light grey text, Consolas,
@@ -65,6 +67,29 @@ YELLOW = "#BFBF00"
 RED = "#FF5555"
 BLUE = "#5C5CFF"
 LOG_PREFIX = "[git-relay] "
+# Prompt colours offered in Options. The first entry is the default; the
+# rest stay readable on the black background.
+PROMPT_COLORS = (
+    ("Green", GREEN),
+    ("Cyan", CYAN),
+    ("Amber", "#FFB000"),
+    ("Yellow", YELLOW),
+    ("White", "#FFFFFF"),
+    ("Magenta", "#FF5FD7"),
+    ("Blue", "#8EA9FF"),
+    ("Red", RED),
+)
+CUSTOM_COLOR_LABEL = "Custom..."
+
+# Terminal look-and-feel knobs kept in the [ui] section of the config.
+DEFAULT_FONT_SIZE = 11
+MIN_FONT_SIZE, MAX_FONT_SIZE = 8, 20
+DEFAULT_WIN_WIDTH, DEFAULT_WIN_HEIGHT = 900, 560
+MAX_COLS, MAX_ROWS = 400, 300
+# Pages of the Options dialog, in display order.
+OPTIONS_PAGES = ("Connection", "Appearance", "Text", "Window")
+LIGHT_LIST_BG = "#FFFFFF"
+LIGHT_SELECT = "#CCE8FF"
 REPO_URL = "https://github.com/sunbines/git-relay"
 AUTHOR = "sunbines"
 CWD_MARK = "__GR_CWD__"
@@ -154,7 +179,7 @@ _GIT_RELAY_USAGE = (
     "[--mode relay|direct] [--dry-run]\n"
     "  check                     check local/remote tools and the SSH connection\n"
     "  config                    print the effective configuration\n"
-    "  history [-n N] [--clear] [--path]\n"
+    "  history [N] [-n N] [--all] [--clear] [--path]   (newest first)\n"
     "  --version | --help\n"
     "Example: git-relay clone --depth 1 https://github.com/ceph/ceph.git ceph\n"
     "    git-relay pull ceph --branch main\n")
@@ -452,8 +477,45 @@ def default_config_path() -> Path:
     return root / "git-relay" / "git-relay.toml"
 
 
+def _read_ui_settings(path: Path) -> dict:
+    """Return the [ui] settings (colour, font size, window size) with defaults.
+
+    Every value is validated here: a hand-edited config must never crash the
+    terminal or set a nonsensical size.
+    """
+    settings = {"color": GREEN, "font_size": DEFAULT_FONT_SIZE,
+                "cols": 0, "rows": 0}
+    try:
+        data = parse_toml(path.read_text(encoding="utf-8"))
+    except Exception:
+        # A broken config is reported elsewhere; the prompt stays usable.
+        return settings
+    ui = data.get("ui") or {}
+    color = str(ui.get("prompt_color", "")).strip()
+    if re.fullmatch(r"#[0-9A-Fa-f]{6}", color):
+        settings["color"] = color
+    try:
+        size = int(ui.get("font_size", DEFAULT_FONT_SIZE))
+        if MIN_FONT_SIZE <= size <= MAX_FONT_SIZE:
+            settings["font_size"] = size
+    except (TypeError, ValueError):
+        pass
+    for key, bound in (("columns", MAX_COLS), ("rows", MAX_ROWS)):
+        try:
+            value = int(ui.get(key, 0))
+        except (TypeError, ValueError):
+            continue
+        settings["cols" if key == "columns" else "rows"] = max(0, min(bound, value))
+    # 0 means automatic for both; one zero without the other is meaningless.
+    if (settings["cols"] == 0) != (settings["rows"] == 0):
+        settings["cols"] = settings["rows"] = 0
+    return settings
+
+
 def save_config(path: Path, remote: Remote, options: CloneOptions,
-                git: GitOptions) -> None:
+                git: GitOptions, prompt_color: str = GREEN,
+                font_size: int = DEFAULT_FONT_SIZE, cols: int = 0,
+                rows: int = 0) -> None:
     """Persist the config file without ever writing the password to disk."""
     lines = [
         "# git-relay 配置（由图形界面保存，不包含密码）",
@@ -480,6 +542,12 @@ def save_config(path: Path, remote: Remote, options: CloneOptions,
         f"mode = {_toml_string(git.mode)}",
         f"remote = {_toml_string(git.remote)}",
         f"cache_dir = {_toml_string(git.cache_dir)}",
+        "",
+        "[ui]",
+        f"prompt_color = {_toml_string(prompt_color)}",
+        f"font_size = {font_size}",
+        f"columns = {cols}",
+        f"rows = {rows}",
         "",
     ]
     path.parent.mkdir(parents=True, exist_ok=True)
@@ -582,6 +650,17 @@ class RelayGUI:
         self._task_started = 0.0
 
         self.startup_error = ""
+        # The prompt colour survives restarts through the [ui] section; the
+        # live value is separate so Cancel can put the saved one back.
+        ui_settings = _read_ui_settings(config_path)
+        self.prompt_color = ui_settings["color"]
+        self.config_prompt_color = self.prompt_color
+        self.font_size = ui_settings["font_size"]
+        self.config_font_size = self.font_size
+        self.window_cols = ui_settings["cols"]
+        self.config_window_cols = self.window_cols
+        self.window_rows = ui_settings["rows"]
+        self.config_window_rows = self.window_rows
         try:
             self.remote, self.options, self.git = load_config(config_path)
         except Exception as exc:
@@ -655,10 +734,10 @@ class RelayGUI:
     # ---------- Fonts and state variables ----------
 
     def _setup_fonts(self) -> None:
-        """Cache the terminal font in three sizes."""
-        self.mono = _mono(11)
-        self.mono_small = _mono(10)
-        self.mono_big = _mono(13)
+        """Cache the terminal font in three sizes derived from the chosen size."""
+        self.mono = _mono(self.font_size)
+        self.mono_small = _mono(max(self.font_size - 1, 7))
+        self.mono_big = _mono(self.font_size + 2)
 
     def _build_vars(self) -> None:
         """Create every Tk variable plus the prompt and history state."""
@@ -680,7 +759,13 @@ class RelayGUI:
         # without an explicit dest lands (clone.download_dir).
         self.dir_var = tk.StringVar()
 
-        self.prompt_var = tk.StringVar(value="user@win11 MINGW64 ~ $")
+        self.prompt_var = tk.StringVar(
+            value="[user@win11 MINGW64 ~]$")
+        self.prompt_color_var = tk.StringVar(
+            value=self._color_label(self.prompt_color))
+        self.font_size_var = tk.StringVar(value=str(self.font_size))
+        self.window_cols_var = tk.StringVar(value=str(self.window_cols))
+        self.window_rows_var = tk.StringVar(value=str(self.window_rows))
         self.status_var = tk.StringVar(value="ready")
         self.cmd_var = tk.StringVar()
         self.history: list[str] = []
@@ -780,12 +865,16 @@ class RelayGUI:
 
         head = tk.Frame(outer, bg=BG)
         head.grid(row=0, column=0, sticky="ew", pady=(0, 4))
-        tk.Label(head, text="git-relay", bg=BG, fg=GREEN,
-                 font=self.mono_big).pack(side="left")
-        tk.Label(head, text=f"  {VERSION}  -  MINGW64",
-                 bg=BG, fg=DIM, font=self.mono_small).pack(side="left")
-        tk.Label(head, text="-  []  X", bg=BG, fg=DIM,
-                 font=self.mono_small).pack(side="right")
+        self.title_label = tk.Label(head, text="git-relay", bg=BG, fg=GREEN,
+                                    font=self.mono_big)
+        self.title_label.pack(side="left")
+        self.version_label = tk.Label(
+            head, text=f"  {VERSION}  -  MINGW64", bg=BG, fg=DIM,
+            font=self.mono_small)
+        self.version_label.pack(side="left")
+        self.window_buttons_label = tk.Label(
+            head, text="-  []  X", bg=BG, fg=DIM, font=self.mono_small)
+        self.window_buttons_label.pack(side="right")
 
         log_wrap = tk.Frame(outer, bg=BG)
         log_wrap.grid(row=1, column=0, sticky="nsew")
@@ -807,7 +896,7 @@ class RelayGUI:
         scrollbar.grid(row=0, column=1, sticky="ns")
         self.log_text.configure(yscrollcommand=scrollbar.set)
         for name, color in (
-            ("prompt", GREEN), ("info", FG), ("dim", DIM),
+            ("prompt", self.prompt_color), ("info", FG), ("dim", DIM),
             ("accent", CYAN), ("ok", GREEN), ("warn", YELLOW),
             ("error", RED), ("banner", BLUE),
         ):
@@ -817,53 +906,99 @@ class RelayGUI:
         cmd_bar = tk.Frame(outer, bg=BG)
         cmd_bar.grid(row=2, column=0, sticky="ew", pady=(6, 2))
         cmd_bar.columnconfigure(1, weight=1)
-        tk.Label(cmd_bar, textvariable=self.prompt_var, bg=BG, fg=GREEN,
-                 font=self.mono).grid(row=0, column=0, sticky="w")
+        self.prompt_label = tk.Label(
+            cmd_bar, textvariable=self.prompt_var, bg=BG,
+            fg=self.prompt_color, font=self.mono)
+        self.prompt_label.grid(row=0, column=0, sticky="w")
         self.cmd_entry = tk.Entry(
             cmd_bar, textvariable=self.cmd_var,
             bg=BG, fg=FG, font=self.mono,
-            insertbackground=GREEN, insertwidth=6, insertborderwidth=0,
+            insertbackground=self.prompt_color, insertwidth=6,
+            insertborderwidth=0,
             selectbackground=CYAN, selectforeground=BG,
             relief="flat", bd=0, highlightthickness=0)
         self.cmd_entry.grid(row=0, column=1, sticky="ew", padx=(6, 0))
         self.cmd_entry.bind("<Return>", self._run_command)
         self.cmd_entry.bind("<Up>", self._history_prev)
         self.cmd_entry.bind("<Down>", self._history_next)
-        self.cmd_entry.bind("<Control-l>", self._clear_log)
         self.cmd_entry.bind("<Control-c>", self._copy_or_interrupt)
 
         status = tk.Frame(outer, bg=BG)
         status.grid(row=3, column=0, sticky="ew", pady=(2, 0))
-        tk.Label(status, textvariable=self.status_var, bg=BG, fg=FG,
-                 font=self.mono_small).pack(side="left")
-        tk.Label(status, text="help  ·  right-click -> Options", bg=BG, fg=DIM,
-                 font=self.mono_small).pack(side="right")
+        self.status_label = tk.Label(
+            status, textvariable=self.status_var, bg=BG, fg=FG,
+            font=self.mono_small)
+        self.status_label.pack(side="left")
+        self.status_hint_label = tk.Label(
+            status, text="help  ·  right-click -> Options", bg=BG, fg=DIM,
+            font=self.mono_small)
+        self.status_hint_label.pack(side="right")
 
     # ---------- Context menu (native light menu) ----------
 
     def _build_menu(self) -> None:
-        """Build the right-click menu and bind it to the terminal widgets."""
+        """Build the right-click menu and bind its keyboard shortcuts."""
         # No custom colours: the native theme paints a standard light popup menu.
+        # The accelerator strings are display only: _bind_shortcuts below does
+        # the actual key handling, so the menu can stay short and readable.
         self.menu = tk.Menu(self.root, tearoff=0)
-        self.menu.add_command(label="Options...", command=self._show_options)
+        self.menu.add_command(label="Options...", command=self._show_options,
+                              accelerator="Ctrl+O")
         self.menu.add_separator()
         self.menu.add_command(label="Test connection",
-                              command=self._test_connection)
+                              command=self._test_connection,
+                              accelerator="Ctrl+T")
         self.menu.add_command(label="Fetch",
-                              command=lambda: self._start_sync("fetch"))
+                              command=lambda: self._start_sync("fetch"),
+                              accelerator="Ctrl+F")
         self.menu.add_command(label="Pull",
-                              command=lambda: self._start_sync("pull"))
+                              command=lambda: self._start_sync("pull"),
+                              accelerator="Ctrl+Shift+P")
         self.menu.add_command(label="Push",
-                              command=lambda: self._start_sync("push"))
+                              command=lambda: self._start_sync("push"),
+                              accelerator="Ctrl+Shift+U")
         self.menu.add_separator()
-        self.menu.add_command(label="Copy", command=self._copy_selection)
-        self.menu.add_command(label="Paste", command=self._paste_clipboard)
-        self.menu.add_command(label="Clear", command=self._clear_log)
+        self.menu.add_command(label="Copy", command=self._copy_selection,
+                              accelerator="Ctrl+C")
+        self.menu.add_command(label="Paste", command=self._paste_clipboard,
+                              accelerator="Ctrl+Shift+V")
+        self.menu.add_command(label="Clear", command=self._clear_log,
+                              accelerator="Ctrl+L")
         self.menu.add_separator()
-        self.menu.add_command(label="Exit", command=self._on_close)
+        self.menu.add_command(label="Exit", command=self._on_close,
+                              accelerator="Ctrl+Q")
 
         for widget in (self.root, self.log_text, self.cmd_entry):
             widget.bind("<Button-3>", self._popup_menu)
+        self._bind_shortcuts()
+
+    def _bind_shortcuts(self) -> None:
+        """Bind the accelerator keys on the main window.
+
+        The bindings sit on the root window, so they fire wherever the focus is
+        inside the terminal, but not inside the Options or About dialogs.
+        """
+        actions = (
+            ("<Control-o>", self._show_options),
+            ("<Control-t>", self._test_connection),
+            ("<Control-f>", lambda: self._start_sync("fetch")),
+            # Ctrl+Shift+letter reaches Tk as an uppercase keysym on Windows,
+            # so both spellings are bound to be safe.
+            ("<Control-Shift-P>", lambda: self._start_sync("pull")),
+            ("<Control-Shift-p>", lambda: self._start_sync("pull")),
+            ("<Control-Shift-U>", lambda: self._start_sync("push")),
+            ("<Control-Shift-u>", lambda: self._start_sync("push")),
+            ("<Control-Shift-V>", self._paste_clipboard),
+            ("<Control-Shift-v>", self._paste_clipboard),
+            ("<Control-l>", self._clear_log),
+            ("<Control-q>", self._on_close),
+        )
+        for sequence, action in actions:
+            self.root.bind(sequence, lambda _event, act=action: act())
+        # Ctrl+C keeps the entry's copy/interrupt behaviour (bound on the
+        # entry); here it only copies a log selection, so an accidental press
+        # in the output does not print ^C.
+        self.root.bind("<Control-c>", self._shortcut_copy)
 
     def _popup_menu(self, event) -> None:
         """Show the context menu, greying out task actions while a task runs."""
@@ -881,7 +1016,7 @@ class RelayGUI:
     # ---------- Options dialog ----------
 
     def _build_options(self) -> None:
-        """Build the hidden Options dialog using the native light ttk theme."""
+        """Build the hidden Options dialog: page list left, page content right."""
         win = tk.Toplevel(self.root)
         win.title("git-relay Options")
         self._set_window_icon(win)
@@ -894,11 +1029,79 @@ class RelayGUI:
         win.protocol("WM_DELETE_WINDOW", self._cancel_options)
         win.columnconfigure(0, weight=1)
 
-        body = ttk.Frame(win, padding=(16, 12))
+        body = ttk.Frame(win, padding=(14, 12))
         body.grid(row=0, column=0, sticky="nsew")
-        body.columnconfigure(0, weight=1)
+        body.columnconfigure(1, weight=1)
 
-        remote = self._section(body, 0, "Remote")
+        # The page list on the left: one entry per settings page.
+        self.options_page_list = tk.Listbox(
+            body, activestyle="none", exportselection=False,
+            bg=LIGHT_LIST_BG, fg=LIGHT_FG, selectbackground=LIGHT_SELECT,
+            selectforeground=LIGHT_FG, relief="solid", bd=1,
+            highlightthickness=0, width=16, height=len(OPTIONS_PAGES),
+            font="TkDefaultFont")
+        self.options_page_list.grid(row=0, column=0, sticky="nw",
+                                    padx=(0, 14))
+        for name in OPTIONS_PAGES:
+            self.options_page_list.insert("end", name)
+        self.options_page_list.bind("<<ListboxSelect>>",
+                                    self._select_options_page)
+
+        # Every page sits in the same cell and is raised on top of the others:
+        # switching pages never changes the dialog's size.
+        holder = ttk.Frame(body)
+        holder.grid(row=0, column=1, sticky="nsew")
+        holder.columnconfigure(0, weight=1)
+        holder.rowconfigure(0, weight=1)
+        self.options_pages: dict[str, ttk.Frame] = {}
+        for name in OPTIONS_PAGES:
+            page = ttk.Frame(holder)
+            page.grid(row=0, column=0, sticky="nsew")
+            page.columnconfigure(0, weight=1)
+            self.options_pages[name] = page
+
+        self._build_options_connection(self.options_pages["Connection"])
+        self._build_options_appearance(self.options_pages["Appearance"])
+        self._build_options_text(self.options_pages["Text"])
+        self._build_options_window(self.options_pages["Window"])
+
+        # Show the result above the buttons: the dialog covers the log,
+        # so anything written there reads as "the click did nothing".
+        self.options_status = ttk.Label(
+            body, text="", anchor="w", foreground=LIGHT_DIM)
+        self.options_status.grid(row=1, column=0, columnspan=2, sticky="ew",
+                                 pady=(10, 0))
+
+        # Bottom row as in Git Bash's Options dialog: About on the left, and
+        # Save (apply and close) / Cancel (discard and close) / Apply (apply,
+        # keep the dialog open) grouped on the right.
+        buttons = ttk.Frame(body)
+        buttons.grid(row=2, column=0, columnspan=2, sticky="ew", pady=(8, 0))
+        self._button(buttons, "About...", self._show_about).pack(side="left")
+        actions = ttk.Frame(buttons)
+        actions.pack(side="right")
+        self._button(actions, "Save", self._save_and_close).pack(
+            side="left", padx=(0, 8))
+        self._button(actions, "Cancel", self._cancel_options).pack(
+            side="left", padx=(0, 8))
+        self.save_button = self._button(
+            actions, "Apply", self._save_settings, accent=True)
+        self.save_button.pack(side="left")
+
+        win.bind("<Escape>", lambda _event: self._cancel_options())
+        self.options_page_index = 0
+        self.options_page_list.selection_set(0)
+        self._select_options_page()
+        # Size the dialog to what its controls ask for, then keep it fixed.
+        win.update_idletasks()
+        width = max(720, win.winfo_reqwidth())
+        win.geometry(f"{width}x{win.winfo_reqheight()}")
+        win.resizable(False, False)
+        self.options_win = win
+
+    def _build_options_connection(self, page: ttk.Frame) -> None:
+        """Connection page: relay host, credentials and download directory."""
+        remote = self._section(page, 0, "Remote")
         # The test button sits beside the Host field: it is about the values
         # typed in this section, and the bottom row keeps only About, Save,
         # Cancel and Apply.
@@ -923,13 +1126,13 @@ class RelayGUI:
         self._choice(remote, ("auto", "paramiko", "openssh"),
                      self.backend_var).grid(
             row=4, column=1, columnspan=3, sticky="w", pady=4)
-        self._hint(remote, "Password login: prefer paramiko. Key login: auto or openssh.", 5)
+        self._hint(remote, "Password login: prefer paramiko. "
+                           "Key login: auto or openssh.", 5)
 
         # Clone options other than the download directory (url / dest /
         # depth / branch / mode) are no longer form fields: cloning is driven
         # from the terminal with `git-relay clone ...`.
-
-        local = self._section(body, 1, "Download directory")
+        local = self._section(page, 1, "Download directory")
         self._field(local, 0, "Directory", self.dir_var, span=2)
         self._button(local, "Browse...", self._browse_dir).grid(
             row=0, column=3, sticky="w", padx=(10, 0), pady=4)
@@ -938,38 +1141,86 @@ class RelayGUI:
                           "<download directory>/<repository name>; empty means the "
                           "current directory", 1)
 
-        # Show the result above the buttons: the dialog covers the log,
-        # so anything written there reads as "the click did nothing".
-        self.options_status = ttk.Label(
-            body, text="", anchor="w", foreground=LIGHT_DIM)
-        self.options_status.grid(row=2, column=0, sticky="ew", pady=(10, 0))
+    def _build_options_appearance(self, page: ttk.Frame) -> None:
+        """Appearance page: one knob, the prompt colour."""
+        look = self._section(page, 0, "Prompt color")
+        self._label(look, "Prompt color").grid(
+            row=0, column=0, sticky="w", padx=(0, 10), pady=4)
+        self.prompt_color_box = ttk.Combobox(
+            look, textvariable=self.prompt_color_var, state="readonly",
+            width=18,
+            values=[f"{name} {value}" for name, value in PROMPT_COLORS]
+            + [CUSTOM_COLOR_LABEL])
+        self.prompt_color_box.grid(row=0, column=1, sticky="w", pady=4)
+        self.prompt_color_box.bind("<<ComboboxSelected>>",
+                                   self._pick_prompt_color)
+        self.prompt_color_swatch = tk.Label(
+            look, text="    ", bg=self.prompt_color, relief="solid", bd=1)
+        self.prompt_color_swatch.grid(
+            row=0, column=2, sticky="w", padx=(10, 0), pady=4)
+        self._hint(look, "Changes the prompt line, its echo lines and the caret.\n"
+                          "The rest of the terminal keeps the mintty colours.", 1)
 
-        # Bottom row as in Git Bash's Options dialog: About on the left, and
-        # Save (apply and close) / Cancel (discard and close) / Apply (apply,
-        # keep the dialog open) grouped on the right.
-        buttons = ttk.Frame(body)
-        buttons.grid(row=3, column=0, sticky="ew", pady=(8, 0))
-        self._button(buttons, "About...", self._show_about).pack(side="left")
-        actions = ttk.Frame(buttons)
-        actions.pack(side="right")
-        self._button(actions, "Save", self._save_and_close).pack(
-            side="left", padx=(0, 8))
-        self._button(actions, "Cancel", self._cancel_options).pack(
-            side="left", padx=(0, 8))
-        self.save_button = self._button(
-            actions, "Apply", self._save_settings, accent=True)
-        self.save_button.pack(side="left")
+    def _build_options_text(self, page: ttk.Frame) -> None:
+        """Text page: terminal font size with a live sample."""
+        fonts = self._section(page, 0, "Font")
+        self._label(fonts, "Size").grid(
+            row=0, column=0, sticky="w", padx=(0, 10), pady=4)
+        self.font_size_box = self._size_spinbox(
+            fonts, self.font_size_var, MIN_FONT_SIZE, MAX_FONT_SIZE,
+            self._pick_font_size)
+        self.font_size_box.grid(row=0, column=1, sticky="w", pady=4)
+        ttk.Label(fonts, text=f"{MIN_FONT_SIZE}-{MAX_FONT_SIZE} pt",
+                  foreground=LIGHT_DIM).grid(
+            row=0, column=2, sticky="w", padx=(10, 0), pady=4)
+        # A black strip so the chosen size is judged on the real background.
+        self.font_preview = tk.Label(
+            fonts, text="Aa Bb Cc 0123  [user@host MINGW64 ~]$ ls -la",
+            bg=BG, fg=FG, anchor="w", padx=10, pady=6, font=self.mono,
+            relief="solid", bd=1)
+        self.font_preview.grid(row=1, column=1, columnspan=3, sticky="ew",
+                               pady=(6, 4))
+        self._hint(fonts, "Applies to the log, the prompt line and the status bar.\n"
+                          "Changes are live; Save or Apply keeps them.", 2)
 
-        win.bind("<Escape>", lambda _event: self._cancel_options())
-        # Size the dialog to what its controls ask for. A fixed height left an
-        # empty band under the buttons once the clone fields were removed, and a
-        # resizable one let the user stretch that band even further. The width
-        # only grows beyond the preferred value when the controls need it.
-        win.update_idletasks()
-        width = max(780, win.winfo_reqwidth())
-        win.geometry(f"{width}x{win.winfo_reqheight()}")
-        win.resizable(False, False)
-        self.options_win = win
+    def _build_options_window(self, page: ttk.Frame) -> None:
+        """Window page: terminal size in columns and rows of characters."""
+        size = self._section(page, 0, "Terminal size")
+        self._label(size, "Columns").grid(
+            row=0, column=0, sticky="w", padx=(0, 10), pady=4)
+        self.cols_box = self._size_spinbox(
+            size, self.window_cols_var, 0, MAX_COLS, self._pick_window_size)
+        self.cols_box.grid(row=0, column=1, sticky="w", pady=4)
+        self._label(size, "Rows").grid(
+            row=0, column=2, sticky="w", padx=(10, 10), pady=4)
+        self.rows_box = self._size_spinbox(
+            size, self.window_rows_var, 0, MAX_ROWS, self._pick_window_size)
+        self.rows_box.grid(row=0, column=3, sticky="w", pady=4)
+        self._hint(size, "Columns and rows are counted in characters.\n"
+                          f"0 x 0 means the default window "
+                          f"({DEFAULT_WIN_WIDTH} x {DEFAULT_WIN_HEIGHT}).", 1,
+                   span=4)
+
+    def _size_spinbox(self, parent: tk.Widget, variable: tk.StringVar,
+                      minimum: int, maximum: int,
+                      command) -> ttk.Spinbox:
+        """Create a size box that applies on the arrows, Enter and focus loss."""
+        box = ttk.Spinbox(parent, from_=minimum, to=maximum, increment=1,
+                          width=6, textvariable=variable, command=command)
+        box.bind("<Return>", lambda _event: command())
+        box.bind("<FocusOut>", lambda _event: command())
+        return box
+
+    def _select_options_page(self, event=None) -> None:
+        """Raise the page picked in the list on the left."""
+        selection = self.options_page_list.curselection()
+        if not selection:
+            return
+        # The last entry wins: a programmatic multi-select must not raise an
+        # older page, while a normal click only ever selects one row.
+        index = max(0, min(len(OPTIONS_PAGES) - 1, int(selection[-1])))
+        self.options_page_index = index
+        self.options_pages[OPTIONS_PAGES[index]].tkraise()
 
     @staticmethod
     def _set_window_icon(window: tk.Tk | tk.Toplevel) -> None:
@@ -983,12 +1234,16 @@ class RelayGUI:
             pass
 
     def _show_options(self) -> None:
-        """Reveal and focus the hidden Options dialog."""
+        """Reveal the hidden Options dialog on the page shown last."""
         self._set_options_status(self._options_status_hint(), neutral=True)
+        self._select_options_page()
         self.options_win.deiconify()
         self.options_win.lift()
         self.options_win.focus_force()
-        self.host_entry.focus_set()
+        if OPTIONS_PAGES[self.options_page_index] == "Connection":
+            self.host_entry.focus_set()
+        else:
+            self.options_page_list.focus_set()
 
     def _hide_options(self) -> None:
         """Withdraw the dialog and hand focus back to the command entry."""
@@ -1159,7 +1414,7 @@ class RelayGUI:
         user = self.user_var.get().strip()
         host = self.host_var.get().strip()
         who = f"{user}@{host}" if user and host else "user@win11"
-        prompt = f"{who} MINGW64 {self._short_cwd()} $"
+        prompt = f"[{who} MINGW64 {self._short_cwd()}]$"
         if self.running or self.shell_running:
             # An idle-looking prompt invites commands that would be refused,
             # so the busy state is spelled out where the user is looking.
@@ -1488,7 +1743,7 @@ class RelayGUI:
             "[--recurse-submodules] [--jobs N] [--dry-run]\n"
             "     submodules [dest] | fetch | pull | push [dest] "
             "[--branch B] [--remote NAME] [--mode relay|direct]\n"
-            "     check | config | history [-n N] [--clear] [--path] | "
+            "     check | config | history [N] [-n N] [--all] [--clear] [--path] | "
             "--version\n"
             "     global options: -c CONFIG  --ssh-backend auto|openssh|paramiko  "
             "--verbose\n"
@@ -1500,7 +1755,11 @@ class RelayGUI:
             "  git clone/fetch/pull/push get --progress; progress is shown in the status bar\n"
             "  prefix a built-in name with ! to force bash, e.g. !test -f a.txt\n"
             "Settings: host port user password key backend url dest depth branch "
-            "recurse mode\n")
+            "recurse mode\n"
+            "Keyboard: Ctrl+O options, Ctrl+T test connection\n"
+            "          Ctrl+F fetch, Ctrl+Shift+P pull, Ctrl+Shift+U push\n"
+            "          Ctrl+C copy, Ctrl+Shift+V paste, Ctrl+L clear, "
+            "Ctrl+Q exit\n")
 
     # ---------- History and clipboard ----------
 
@@ -1556,6 +1815,16 @@ class RelayGUI:
             return
         self._copy_text(text)
 
+    def _shortcut_copy(self, event=None):
+        """Ctrl+C outside the entry: copy a log selection, otherwise stay quiet."""
+        try:
+            text = self.log_text.get("sel.first", "sel.last")
+        except tk.TclError:
+            return None
+        if text:
+            self._copy_text(text)
+        return "break"
+
     def _copy_or_interrupt(self, event=None):
         """Copy a selection, otherwise interrupt the shell or clear the input line."""
         try:
@@ -1600,7 +1869,7 @@ class RelayGUI:
         low = body.lower()
         if not body.strip():
             return "info"
-        if ((" MINGW64 " in body and " $ " in body)
+        if (("MINGW64" in body and "]$" in body)
                 or body.startswith("$ ")
                 or body.startswith("=== ")):
             return "prompt"
@@ -1675,6 +1944,11 @@ class RelayGUI:
         self.branch_var.set(self.options.branch)
         self.recurse_var.set(self.options.recurse_submodules)
         self.mode_var.set(self.git.mode)
+        self._apply_prompt_color(self.config_prompt_color)
+        self._apply_font_size(self.config_font_size)
+        self._apply_window_size(self.config_window_cols,
+                                self.config_window_rows)
+        self._sync_size_vars()
         # A Linux-only value such as "/root" (the CLI default) is unusable
         # here; show it as empty rather than fail validation on every save.
         configured_dir = Path(self.options.download_dir or "").expanduser()
@@ -1689,6 +1963,140 @@ class RelayGUI:
         self._fill_fields_from_memory()
         if self.remote.host and self.remote.user:
             self.status_var.set(f"loaded {self.config_path}")
+
+    def _color_label(self, color: str) -> str:
+        """Name a prompt colour: preset name plus hex, or Custom plus hex."""
+        for name, value in PROMPT_COLORS:
+            if value.lower() == color.lower():
+                return f"{name} {value}"
+        return f"{CUSTOM_COLOR_LABEL} {color}"
+
+    def _apply_prompt_color(self, color: str) -> None:
+        """Paint the prompt line, its log tag and the caret in one colour."""
+        self.prompt_color = color
+        self.prompt_color_var.set(self._color_label(color))
+        for widget in (getattr(self, "prompt_label", None),
+                       getattr(self, "prompt_color_swatch", None)):
+            if widget is None:
+                continue
+            try:
+                if widget is self.prompt_label:
+                    widget.configure(fg=color)
+                else:
+                    widget.configure(bg=color)
+            except tk.TclError:
+                pass
+        try:
+            self.cmd_entry.configure(insertbackground=color)
+            self.log_text.tag_configure("prompt", foreground=color)
+        except tk.TclError:
+            pass
+
+    def _apply_font_size(self, size: int) -> None:
+        """Rebuild the terminal fonts at size and repaint every widget using them."""
+        self.font_size = max(MIN_FONT_SIZE, min(MAX_FONT_SIZE, int(size)))
+        self._setup_fonts()
+        for widget, font in (
+            (getattr(self, "title_label", None), self.mono_big),
+            (getattr(self, "version_label", None), self.mono_small),
+            (getattr(self, "window_buttons_label", None), self.mono_small),
+            (getattr(self, "log_text", None), self.mono_small),
+            (getattr(self, "prompt_label", None), self.mono),
+            (getattr(self, "cmd_entry", None), self.mono),
+            (getattr(self, "status_label", None), self.mono_small),
+            (getattr(self, "status_hint_label", None), self.mono_small),
+            (getattr(self, "font_preview", None), self.mono),
+        ):
+            if widget is None:
+                continue
+            try:
+                widget.configure(font=font)
+            except tk.TclError:
+                pass
+        # Re-derive the window from the character grid, but never reset a
+        # window the user resized by hand (cols/rows 0 means automatic).
+        if self.window_cols > 0 and self.window_rows > 0:
+            self._apply_window_size(self.window_cols, self.window_rows)
+
+    def _apply_window_size(self, cols: int, rows: int) -> None:
+        """Resize the terminal window from columns and rows of characters.
+
+        A zero pair means "automatic": the window gets the default size and the
+        text widget no longer asks for a particular column count.
+        """
+        self.window_cols, self.window_rows = cols, rows
+        try:
+            if cols > 0 and rows > 0:
+                self.log_text.configure(width=cols, height=rows)
+                self.root.update_idletasks()
+                min_w, min_h = self.root.minsize()
+                # The text widget's request leaves out its own padding, the
+                # scrollbar and the frame margins, so a column or two would
+                # wrap. The extra margins make the column count honest.
+                width = max(self.root.winfo_reqwidth() + 60, min_w)
+                height = max(self.root.winfo_reqheight() + 24, min_h)
+                self.root.geometry(f"{width}x{height}")
+            else:
+                # 1x1 removes the old request so the default geometry wins.
+                self.log_text.configure(width=1, height=1)
+                self.root.geometry(f"{DEFAULT_WIN_WIDTH}x{DEFAULT_WIN_HEIGHT}")
+        except tk.TclError:
+            pass
+
+    def _sync_size_vars(self) -> None:
+        """Push the live size settings back into the dialog's spin boxes."""
+        self.font_size_var.set(str(self.font_size))
+        self.window_cols_var.set(str(self.window_cols))
+        self.window_rows_var.set(str(self.window_rows))
+
+    def _pick_font_size(self, event=None) -> None:
+        """Apply the font size picked in the Text page straight away."""
+        try:
+            size = int(self.font_size_var.get().strip())
+        except ValueError:
+            self.font_size_var.set(str(self.font_size))
+            return
+        size = max(MIN_FONT_SIZE, min(MAX_FONT_SIZE, size))
+        self.font_size_var.set(str(size))
+        if size != self.font_size:
+            self._apply_font_size(size)
+
+    def _pick_window_size(self, event=None) -> None:
+        """Apply the columns/rows picked in the Window page (0 = automatic)."""
+        try:
+            cols = int(self.window_cols_var.get().strip())
+            rows = int(self.window_rows_var.get().strip())
+        except ValueError:
+            self._sync_size_vars()
+            return
+        cols = max(0, min(MAX_COLS, cols))
+        rows = max(0, min(MAX_ROWS, rows))
+        if (cols == 0) != (rows == 0):
+            # Half a size cannot be honoured; treat it as automatic.
+            cols = rows = 0
+        self.window_cols_var.set(str(cols))
+        self.window_rows_var.set(str(rows))
+        if (cols, rows) != (self.window_cols, self.window_rows):
+            self._apply_window_size(cols, rows)
+
+    def _pick_prompt_color(self, event=None) -> None:
+        """Apply the colour chosen in the Options drop-down."""
+        choice = self.prompt_color_var.get()
+        if choice == CUSTOM_COLOR_LABEL or choice.startswith(
+                CUSTOM_COLOR_LABEL + " "):
+            _rgb, picked = colorchooser.askcolor(
+                color=self.prompt_color, parent=self.options_win,
+                title="Prompt color")
+            if picked:
+                self._apply_prompt_color(picked.upper())
+            else:
+                # Cancelled: put the previous choice back in the box.
+                self.prompt_color_var.set(self._color_label(self.prompt_color))
+            return
+        for name, value in PROMPT_COLORS:
+            if choice.startswith(name + " "):
+                self._apply_prompt_color(value)
+                return
 
     def _toggle_password(self) -> None:
         """Show or mask the password entry."""
@@ -1787,7 +2195,9 @@ class RelayGUI:
             git = self._git_from_fields()
             # The password is never persisted: it lives in memory or in
             # GIT_RELAY_PASSWORD.
-            save_config(self.config_path, remote, options, git)
+            save_config(self.config_path, remote, options, git,
+                        self.prompt_color, self.font_size,
+                        self.window_cols, self.window_rows)
         except Exception as exc:
             self._set_options_status(f"Save failed: {exc}", error=True)
             self._error(f"cannot save the settings: {exc}")
@@ -1795,6 +2205,10 @@ class RelayGUI:
         # Publish to memory as well: on Close, _fill_fields_from_memory would
         # otherwise write the old values back and the edit would look unsaved.
         self.remote, self.options, self.git = remote, options, git
+        self.config_prompt_color = self.prompt_color
+        self.config_font_size = self.font_size
+        self.config_window_cols = self.window_cols
+        self.config_window_rows = self.window_rows
         self._refresh_prompt()
         self._set_options_status(f"Saved to {self.config_path}")
         self._append(f"[gui] settings saved (password not stored): {self.config_path}\n")
@@ -2211,14 +2625,15 @@ class RelayGUI:
     def _show_history(self, argv: list[str]) -> None:
         """Print, clear or locate the recorded command history."""
         try:
-            _, flags, unknown = _split_flags(
-                argv, {"-n", "--limit"}, {"--clear", "--path"})
+            positional, flags, unknown = _split_flags(
+                argv, {"-n", "--limit"}, {"--clear", "--path", "--all"})
         except ValueError as exc:
             self._append(f"[git-relay] error: {exc}\n")
             return
-        if unknown:
+        if unknown or len(positional) > 1:
             self._append(
-                "[git-relay] error: usage: git-relay history [-n N] [--clear] [--path]\n")
+                "[git-relay] error: usage: git-relay history [N] [-n N] [--all] "
+                "[--clear] [--path]\n")
             return
         path = relay_history.history_path()
         if flags.get("--path"):
@@ -2232,17 +2647,19 @@ class RelayGUI:
             else:
                 self._append("[git-relay] history is already empty\n")
             return
-        limit = 0
-        raw = flags.get("-n", flags.get("--limit"))
-        if raw is not None:
+        limit = relay_history.DEFAULT_SHOW
+        raw = positional[0] if positional else flags.get("-n", flags.get("--limit"))
+        if flags.get("--all"):
+            limit = 0
+        elif raw is not None:
             try:
                 limit = int(str(raw))
             except ValueError:
-                self._append(f"[git-relay] error: -n expects an integer: {raw}\n")
+                self._append(f"[git-relay] error: expects an integer: {raw}\n")
                 return
-        else:
-            limit = relay_history.DEFAULT_SHOW
-        items = relay_history.recent(limit if limit > 0 else 0, path)
+        # Newest first: the command you just looked for is at the top.
+        items = relay_history.recent(limit if limit > 0 else 0, path,
+                                     newest_first=True)
         if not items:
             self._append("[git-relay] no history yet, run a command first\n")
             return

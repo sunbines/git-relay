@@ -100,13 +100,17 @@ def entries(path: Path | None = None) -> list[tuple[str, str]]:
     return out
 
 
-def recent(limit: int = DEFAULT_SHOW,
-           path: Path | None = None) -> list[tuple[str, str]]:
-    """Return the newest limit entries; limit <= 0 means all of them."""
+def recent(limit: int = DEFAULT_SHOW, path: Path | None = None,
+           newest_first: bool = False) -> list[tuple[str, str]]:
+    """Return the newest limit entries; limit <= 0 means all of them.
+
+    Entries are oldest-first by default, which is the order they were typed
+    in; ``newest_first`` reverses them so the most recent command comes first.
+    """
     items = entries(path)
     if limit and limit > 0:
-        return items[-limit:]
-    return items
+        items = items[-limit:]
+    return items[::-1] if newest_first else items
 
 
 def clear(path: Path | None = None) -> int:

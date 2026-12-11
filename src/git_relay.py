@@ -93,11 +93,16 @@ def build_parser() -> argparse.ArgumentParser:
     p_config.set_defaults(func="config")
 
     p_history = sub.add_parser(
-        "history", help="show recently executed git-relay commands")
+        "history", help="show recently executed git-relay commands, newest first")
     p_history.add_argument(
         "-n", "--limit", type=int, default=relay_history.DEFAULT_SHOW,
         help=f"entries to show, 0 for all "
              f"(default: {relay_history.DEFAULT_SHOW})")
+    p_history.add_argument(
+        "--all", action="store_true", help="show every recorded command")
+    p_history.add_argument(
+        "count", nargs="?", type=int, default=None,
+        help="entries to show, same as -n")
     p_history.add_argument(
         "--clear", action="store_true", help="delete the recorded history")
     p_history.add_argument(
@@ -167,8 +172,12 @@ def show_history(args) -> int:
         else:
             print("[git-relay] history is already empty", flush=True)
         return 0
-    limit = args.limit if args.limit and args.limit > 0 else 0
-    items = relay_history.recent(limit, path)
+    if args.all:
+        limit = 0
+    else:
+        wanted = args.count if args.count is not None else args.limit
+        limit = wanted if wanted and wanted > 0 else 0
+    items = relay_history.recent(limit, path, newest_first=True)
     if not items:
         print("[git-relay] no history yet; run a command first", flush=True)
         return 0

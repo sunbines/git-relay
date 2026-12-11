@@ -14,7 +14,7 @@ script\git-relay.cmd
 python src\git_relay.py gui
 ```
 
-打包后直接双击 `dist\git-relay.exe`。这是无控制台的 GUI 版本，不会弹出 PowerShell 窗口，主窗口本身就是一扇 Git Bash（mintty）风格的终端：黑底、Consolas 等宽字体、带颜色标记的输出，底部提示符后可直接输入命令。右键菜单和 **Options** 设置窗口使用系统原生的浅色界面，与终端窗口区分开。Linux 端仍使用原有命令行，不受影响。
+打包后直接双击 `dist\git-relay.exe`。这是无控制台的 GUI 版本，不会弹出 PowerShell 窗口，主窗口本身就是一扇 Git Bash（mintty）风格的终端：黑底、Consolas 等宽字体、带颜色标记的输出，底部提示符形如 `[user@host MINGW64 ~]$`（方括号包住 `user@host` 和当前目录），后可直接输入命令。提示符颜色可以在 Options 的 **Appearance** 里改。右键菜单和 **Options** 设置窗口使用系统原生的浅色界面，与终端窗口区分开。Linux 端仍使用原有命令行，不受影响。
 
 ### 命令
 
@@ -69,17 +69,40 @@ git-relay history -n 20
 
 需要交互输入的程序（`ssh` 密码提示、`vi`、`top`）依赖真正的 TTY，当前终端不支持，请在本机 Git Bash 窗口里执行。
 
-`set` 支持的配置项：`host`、`port`、`user`、`password`、`key`、`backend`、`url`、`dest`、`depth`、`branch`、`recurse`、`mode`。密码不会回显，也不会写入配置文件。`branch` 只对本次克隆生效，不会持久化。上下方向键翻历史命令；右键菜单提供 Copy / Paste / Clear。
+`set` 支持的配置项：`host`、`port`、`user`、`password`、`key`、`backend`、`url`、`dest`、`depth`、`branch`、`recurse`、`mode`。密码不会回显，也不会写入配置文件。`branch` 只对本次克隆生效，不会持久化。上下方向键翻历史命令；右键菜单提供 Copy / Paste / Clear（每项都标着快捷键，见下）。
 
 ### 设置
 
-右键任意位置唤出菜单，选 **Options** 打开设置窗口，填写连接信息 `host`、`port`、`user`、`password`（或 `key`、`backend`），以及**保存目录**（点 **Browse...** 选择，必须是绝对路径）。字段名是英文（Host、Port、User、Password、Private key、Backend）。**[ Test connection ]**（在 Host 输入框右侧）测试连接；底部与 Git Bash 的 Options 一致：**[ Save ]** 保存并关闭，**[ Cancel ]** 关闭并放弃修改，**[ Apply ]** 保存但不关闭，**[ About... ]** 显示版本、构建时间、运行环境、版权、许可证和项目主页（与 mintty 的 About 一致）。
+右键任意位置唤出菜单，选 **Options** 打开设置窗口。窗口左侧是页面列表，右侧是对应页面的表单，点列表或按上下键切换，切页不改变窗口大小：
+
+- **Connection**：连接信息 `host`、`port`、`user`、`password`（或 `key`、`backend`），以及**下载目录**（点 **Browse...** 选择，必须是绝对路径）。字段名是英文（Host、Port、User、Password、Private key、Backend）。**[ Test connection ]**（在 Host 输入框右侧）测试连接。
+- **Appearance**：**Prompt color** 下拉里有 Green / Cyan / Amber / Yellow / White / Magenta / Blue / Red，选 **Custom...** 可以打开系统调色板自选，右侧色块是预览。只改提示符（含回显行和光标），其余终端颜色保持 mintty 配色。
+- **Text**：**Size** 设终端字号（8–20 pt，默认 11），下面的黑色条是实时预览；日志、提示符、状态栏一起缩放。
+- **Window**：**Columns** / **Rows** 设终端大小（按字符计，例如 100 × 30）；`0 x 0` 表示默认窗口 900 × 560，窗口会按字号换算成像素。
+
+这些改动都是即时预览：只有点 **Apply** / **Save** 才会写入配置（`[ui]` 段的 `prompt_color`、`font_size`、`columns`、`rows`），**Cancel** 会恢复保存时的值。底部与 Git Bash 的 Options 一致：**[ Save ]** 保存并关闭，**[ Cancel ]** 关闭并放弃修改，**[ Apply ]** 保存但不关闭，**[ About... ]** 显示版本、构建时间、运行环境、版权、许可证和项目主页（与 mintty 的 About 一致）。
 
 **[ 测试连接 ]** 的结果会弹窗显示：成功时提示 `Connected to user@host`，失败时带上具体原因（输出的最后几行），同时在终端日志里保留完整记录。配置有误时同样弹窗提示。
 
 **保存目录**决定 `git-relay clone <url>` 省略目标目录时仓库落在哪：下载到 `<保存目录>/<仓库名>`，目录不存在会自动创建；留空则用当前目录。命令里显式写了目标目录时以命令为准。
 
 仓库地址、单个仓库的目标目录、`depth` / `branch` / 子模块 / `mode` 等克隆选项不再出现在设置窗口里，统一在终端用命令参数给出，例如 `git-relay clone --depth 1 --branch main <url> <dest>`。右键菜单中的 **Fetch / Pull / Push** 作用于当前目录（或最近一次 `cd` 进入 / 克隆出来的仓库）。
+
+右键菜单每一项都标着对应的快捷键，不用打开菜单也能直接按：
+
+| 动作 | 快捷键 |
+| --- | --- |
+| Options... | `Ctrl+O` |
+| Test connection | `Ctrl+T` |
+| Fetch | `Ctrl+F` |
+| Pull | `Ctrl+Shift+P` |
+| Push | `Ctrl+Shift+U` |
+| Copy | `Ctrl+C` |
+| Paste | `Ctrl+Shift+V` |
+| Clear | `Ctrl+L` |
+| Exit | `Ctrl+Q` |
+
+快捷键只在终端窗口里生效，Options / About 对话框打开时不会误触发。有任务在跑时，Fetch / Pull / Push / Test connection 会和菜单项一样被拒绝，并提示 `a task is still running`。
 
 **[ Apply ]** / **[ Save ]** 会把服务器、用户、端口、私钥和默认克隆选项（不含密码）写入配置文件，窗口底部会用绿色显示实际写入的路径；写入失败则在同一位置显示红色错误原因（例如没有权限），不再只写进被对话框挡住的终端日志。
 
@@ -242,17 +265,18 @@ branch to clone (Enter = default branch):
 
 ```bash
 git-relay history            # 最近 20 条
-git-relay history -n 50      # 最近 50 条
-git-relay history -n 0       # 全部
+git-relay history 50         # 最近 50 条
+git-relay history -n 50      # 同上，用 -n/--limit 也行
+git-relay history --all      # 全部（等价 -n 0）
 git-relay history --path     # 只打印历史文件位置
 git-relay history --clear    # 清空历史
 ```
 
-输出形如：
+每行是「执行时间 + 完整命令」，时间精确到秒（`YYYY-MM-DD HH:MM:SS`）。列表按时间**倒序**，第一行是最近一次执行的命令，越往下越早：
 
 ```text
-2026-11-25 21:47:41  git-relay clone --depth 1 https://github.com/ceph/ceph.git ceph
 2026-11-25 21:48:05  git-relay -c /etc/git-relay/git-relay.toml config
+2026-11-25 21:47:41  git-relay clone --depth 1 https://github.com/ceph/ceph.git ceph
 ```
 
 默认位置：`$XDG_STATE_HOME/git-relay/history`，未设置时为 `~/.local/state/git-relay/history`；Windows 下为 `%LOCALAPPDATA%\git-relay\history`。可用环境变量 `GIT_RELAY_HISTORY=/path/to/file` 指定其他位置（例如放进项目目录方便排查）。
@@ -260,7 +284,7 @@ git-relay history --clear    # 清空历史
 说明：
 
 - 记录的是命令行参数；带空格的参数以 shell 引号形式保存，可直接复制重跑。历史文件按 `0600` 创建，避免 URL 里的 token 被其他用户读到。
-- `history` 和 `gui` 自身不计入历史。
+- `history` 和 `gui` 自身不计入历史。时间戳在命令结束时写入，格式为 `YYYY-MM-DD HH:MM:SS`，显示时不在本地做时区换算。
 - 写入失败（只读家目录、磁盘满）会静默跳过，不影响主命令。
 - 文件超过 1000 条时自动裁剪为最近 500 条。
 

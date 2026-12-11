@@ -27,3 +27,10 @@ download_dir = "/root"        # 默认下载目录：未指定 DEST 时克隆到
 # mode = "relay"            # relay: fetch/pull/push 经中转主机访问外网；direct: 本机直接执行 git
 # remote = "origin"         # 本地 git 远程名
 # cache_dir = ""            # 中转主机上的镜像缓存目录（默认 ~/.cache/git-relay）
+
+[ui]
+# 仅 Windows 图形界面使用，也可以直接在 Options 里设置：
+# prompt_color = "#00BF00"   # 提示符颜色（Appearance 页）
+# font_size = 11             # 终端字号 8-20（Text 页）
+# columns = 0                # 终端列数，0 表示自动（Window 页）
+# rows = 0                   # 终端行数，0 表示自动（Window 页）
