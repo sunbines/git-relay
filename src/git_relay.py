@@ -66,6 +66,16 @@ def build_parser() -> argparse.ArgumentParser:
             "  git-relay pull ceph --branch main\n"
             "  git-relay push ceph --mode direct\n"
             "  git-relay history -n 20\n"
+            "  git-relay history --all\n"
+            "\n"
+            "Options per command (git-relay <command> -h for details):\n"
+            "  history     -n N / --limit N   --all   --clear   --path   [count]\n"
+            "  clone       --depth N   --branch NAME   --recurse-submodules\n"
+            "              --jobs N   --dry-run\n"
+            "  submodules  --jobs N   --dry-run\n"
+            "  fetch       --branch NAME   --remote NAME   --mode MODE   --dry-run\n"
+            "  pull        --branch NAME   --remote NAME   --mode MODE   --dry-run\n"
+            "  push        --branch NAME   --remote NAME   --mode MODE   --dry-run\n"
         ))
     parser.add_argument(
         "-c", "--config", default=None,

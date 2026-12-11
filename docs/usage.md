@@ -61,7 +61,7 @@ git-relay config
 git-relay history -n 20
 ```
 
-`git-relay clone` 支持 `<url> [dest]`、`--depth N`、`--branch B`、`--recurse-submodules`、`--jobs N`、`--dry-run`；出现中转覆盖不到的参数（`--filter`、`--mirror`、`--bare`、多个路径等）时会直接报错，不再悄悄回退。全局参数 `-c CONFIG`、`--ssh-backend auto|openssh|paramiko`、`--verbose` 同样可用；每条 `git-relay` 命令都会记入历史，`git-relay history` 可回看。
+`git-relay clone` 支持 `<url> [dest]`、`--depth N`、`--branch B`、`--recurse-submodules`、`--jobs N`、`--dry-run`；出现中转覆盖不到的参数（`--filter`、`--mirror`、`--bare`、多个路径等）时会直接报错，不再悄悄回退。全局参数 `-c CONFIG`、`--ssh-backend auto|openssh|paramiko`、`--verbose` 同样可用；每条 `git-relay` 命令都会记入历史，`git-relay history` 可回看。各子命令的选项摘要列在 `git-relay -h` 末尾的 `Options per command:` 里（`history` 的 `-n/--limit`、`--all`、`--clear`、`--path`、`[count]` 也在其中），要看完整说明用 `git-relay <命令> -h`。
 
 终端里的 `git clone` 现在是**原生直连**（本机直接下载），不再走中转。要走中转请用 `git-relay clone`；行首 `!` 依然表示强制交给 bash。
 
