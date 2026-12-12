@@ -414,12 +414,9 @@ class OptionsMixin:
         self.font_size = max(MIN_FONT_SIZE, min(MAX_FONT_SIZE, int(size)))
         self._setup_fonts()
         for widget, font in (
-            (getattr(self, "title_label", None), self.mono_big),
-            (getattr(self, "version_label", None), self.mono_small),
-            (getattr(self, "window_buttons_label", None), self.mono_small),
             (getattr(self, "log_text", None), self.mono_small),
-            (getattr(self, "prompt_label", None), self.mono),
-            (getattr(self, "cmd_entry", None), self.mono),
+            (getattr(self, "prompt_label", None), self.mono_small),
+            (getattr(self, "cmd_entry", None), self.mono_small),
             (getattr(self, "status_label", None), self.mono_small),
             (getattr(self, "status_hint_label", None), self.mono_small),
             (getattr(self, "font_preview", None), self.mono),
@@ -430,6 +427,7 @@ class OptionsMixin:
                 widget.configure(font=font)
             except tk.TclError:
                 pass
+        self._size_prompt_line()
         # Re-derive the window from the character grid, but never reset a
         # window the user resized by hand (cols/rows 0 means automatic).
         if self.window_cols > 0 and self.window_rows > 0:

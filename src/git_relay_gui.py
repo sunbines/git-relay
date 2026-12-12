@@ -66,7 +66,6 @@ from git_relay_gui_options import OptionsMixin
 
 # How long a command must run before the prompt line dims. Shorter commands
 # finish first, so they never cause a visible flicker.
-BUSY_DELAY = 0.35
 
 
 def _split_args(line: str) -> list[str]:
@@ -516,8 +515,6 @@ class RelayGUI(OptionsMixin, DialogMixin):
         # The windowed build has no console, so Tk's default handler would drop
         # callback tracebacks and a failed command would look like nothing ran.
         self.root.report_callback_exception = self._report_callback_exception
-        # Watches run state for the prompt line (busy look, focus handover).
-        self.root.after(100, self._watch_busy)
         hide_console_if_owned()
 
     # ---------- Failure surfacing ----------
@@ -561,10 +558,9 @@ class RelayGUI(OptionsMixin, DialogMixin):
 
     # ---------- Fonts and state variables ----------
     def _setup_fonts(self) -> None:
-        """Cache the terminal font in three sizes derived from the chosen size."""
+        """Cache the configured font size and the smaller terminal font."""
         self.mono = _mono(self.font_size)
         self.mono_small = _mono(max(self.font_size - 1, 7))
-        self.mono_big = _mono(self.font_size + 2)
 
     def _build_vars(self) -> None:
         """Create every Tk variable plus the prompt and history state."""
@@ -602,11 +598,7 @@ class RelayGUI(OptionsMixin, DialogMixin):
         # typed line goes to this callback rather than to the shell.
         self.pending_prompt = None
         self.prompt_hint = ""
-        # While a task owns the terminal the prompt line is dimmed and the
-        # entry is disabled, so it never looks like the command already
-        # returned; quick commands never reach that state.
         self._prompt_busy = False
-        self._busy_since: float | None = None
         # Command names Tab can complete to; built on first use because it
         # means walking PATH.
         self._completion_cache: list[str] | None = None
@@ -625,23 +617,10 @@ class RelayGUI(OptionsMixin, DialogMixin):
         outer = tk.Frame(self.root, bg=BG, padx=12, pady=6)
         outer.grid(row=0, column=0, sticky="nsew")
         outer.columnconfigure(0, weight=1)
-        outer.rowconfigure(1, weight=1)
-
-        head = tk.Frame(outer, bg=BG)
-        head.grid(row=0, column=0, sticky="ew", pady=(0, 4))
-        self.title_label = tk.Label(head, text="git-relay", bg=BG, fg=GREEN,
-                                    font=self.mono_big)
-        self.title_label.pack(side="left")
-        self.version_label = tk.Label(
-            head, text=f"  {VERSION}  -  MINGW64", bg=BG, fg=DIM,
-            font=self.mono_small)
-        self.version_label.pack(side="left")
-        self.window_buttons_label = tk.Label(
-            head, text="-  []  X", bg=BG, fg=DIM, font=self.mono_small)
-        self.window_buttons_label.pack(side="right")
+        outer.rowconfigure(0, weight=1)
 
         log_wrap = tk.Frame(outer, bg=BG)
-        log_wrap.grid(row=1, column=0, sticky="nsew")
+        log_wrap.grid(row=0, column=0, sticky="nsew")
         log_wrap.columnconfigure(0, weight=1)
         log_wrap.rowconfigure(0, weight=1)
 
@@ -669,30 +648,41 @@ class RelayGUI(OptionsMixin, DialogMixin):
         self.log_text.bind("<MouseWheel>", self._log_wheel)
         self.log_text.bind("<Control-c>", self._copy_or_interrupt)
 
-        cmd_bar = tk.Frame(outer, bg=BG)
-        cmd_bar.grid(row=2, column=0, sticky="ew", pady=(6, 2))
+        cmd_bar = tk.Frame(self.log_text, bg=BG)
+        cmd_bar.grid_propagate(False)
         cmd_bar.columnconfigure(1, weight=1)
         self.cmd_bar = cmd_bar
         self.prompt_label = tk.Label(
             cmd_bar, textvariable=self.prompt_var, bg=BG,
-            fg=self.prompt_color, font=self.mono)
+            fg=self.prompt_color, font=self.mono_small, padx=0, pady=0)
         self.prompt_label.grid(row=0, column=0, sticky="w")
         self.cmd_entry = tk.Entry(
             cmd_bar, textvariable=self.cmd_var,
-            bg=BG, fg=FG, font=self.mono,
+            bg=BG, fg=FG, font=self.mono_small,
             insertbackground=self.prompt_color, insertwidth=6,
             insertborderwidth=0,
             selectbackground=CYAN, selectforeground=BG,
             relief="flat", bd=0, highlightthickness=0)
         self.cmd_entry.grid(row=0, column=1, sticky="ew", padx=(6, 0))
         self.cmd_entry.bind("<Return>", self._run_command)
+        self.cmd_entry.bind("<KP_Enter>", self._run_command)
         self.cmd_entry.bind("<Up>", self._history_prev)
         self.cmd_entry.bind("<Down>", self._history_next)
         self.cmd_entry.bind("<Control-c>", self._copy_or_interrupt)
         self.cmd_entry.bind("<Tab>", self._tab_complete)
+        self.output_cursor = tk.Frame(cmd_bar, bg=GREEN, width=6)
+        for widget in (cmd_bar, self.prompt_label, self.cmd_entry, self.output_cursor):
+            widget.bind("<MouseWheel>", self._log_wheel)
+        self.prompt_label.bind("<Button-1>", lambda event: self._focus_prompt())
+
+        self.log_text.configure(state="normal")
+        self.log_text.window_create("end", window=cmd_bar)
+        self.log_text.configure(state="disabled")
+        self.log_text.bind("<Configure>", self._size_prompt_line)
+        self.cmd_var.trace_add("write", self._reveal_prompt)
 
         status = tk.Frame(outer, bg=BG)
-        status.grid(row=3, column=0, sticky="ew", pady=(2, 0))
+        status.grid(row=1, column=0, sticky="ew", pady=(2, 0))
         self.status_label = tk.Label(
             status, textvariable=self.status_var, bg=BG, fg=FG,
             font=self.mono_small)
@@ -937,13 +927,16 @@ class RelayGUI(OptionsMixin, DialogMixin):
     # ---------- Command line ----------
     def _run_command(self, event=None):
         """Echo, record and execute the line typed at the prompt."""
+        self._reveal_prompt()
         line = self.cmd_var.get().strip()
         if self.pending_prompt is not None:
             self._answer_prompt(line)
             return "break"
-        if not line:
-            return "break"
         self.cmd_var.set("")
+
+        if not line:
+            self._append(f"{self.prompt_var.get()}\n")
+            return "break"
 
         echo = line
         if line.lower().startswith("set password"):
@@ -972,17 +965,17 @@ class RelayGUI(OptionsMixin, DialogMixin):
         self._dispatch(parts, line)
         return "break"
 
-    def _ask(self, question: str, hint: str, callback) -> None:
-        """Print a question and hand the next typed line to callback.
+    def _ask(self, question: str, callback) -> None:
+        """Show a question at the input cursor and pass the answer to callback.
 
         The command line prints such questions with input(); a windowed build
         has no terminal on stdin, so the same question is asked at the prompt
         and the answer is read from the entry.
         """
-        self._append(f"{question}\n")
         self.pending_prompt = callback
-        self.prompt_hint = hint
-        self.prompt_var.set(hint)
+        self.prompt_hint = question.rstrip() + " "
+        self.prompt_var.set(question.rstrip())
+        self._set_prompt_busy(False)
         self.cmd_var.set("")
         self.cmd_entry.focus_set()
 
@@ -1100,12 +1093,9 @@ class RelayGUI(OptionsMixin, DialogMixin):
         return "~" if text in ("", ".") else f"~/{text}"
 
     def _refresh_prompt(self) -> None:
-        """Rebuild the prompt text from user, host and directory.
-
-        The running state is not appended here: the status bar already shows
-        the task and its elapsed seconds, and a prompt that changes width for
-        a fast command only flickers.
-        """
+        """Update the input line and rebuild the prompt from user, host and directory."""
+        self._set_prompt_busy(
+            (self.running or self.shell_running) and self.pending_prompt is None)
         if self.pending_prompt is not None:
             # A question owns the prompt line until it has been answered.
             return
@@ -1509,41 +1499,24 @@ class RelayGUI(OptionsMixin, DialogMixin):
         self.cmd_entry.icursor("end")
 
     def _set_prompt_busy(self, busy: bool) -> None:
-        """Dim the prompt line and seal the entry while a task runs."""
+        """Show the output cursor while a task owns the terminal."""
         if busy == self._prompt_busy:
             return
         self._prompt_busy = busy
         if busy:
-            self.prompt_label.configure(fg=DIM)
+            if self.root.focus_get() == self.cmd_entry:
+                self.log_text.focus_set()
             self.cmd_entry.configure(state="disabled")
-            # The disabled entry cannot hold the focus, so keep the keyboard on
-            # the log: Ctrl+C still reaches _copy_or_interrupt from there.
-            self.log_text.focus_set()
+            self.cmd_entry.grid_remove()
+            self.prompt_label.grid_remove()
+            self.output_cursor.place(x=0, y=0, relheight=1)
         else:
+            self.output_cursor.place_forget()
             self.cmd_entry.configure(state="normal")
-            self.prompt_label.configure(fg=self.prompt_color)
-            self.cmd_entry.focus_set()
-            self.cmd_entry.icursor("end")
-
-    def _watch_busy(self) -> None:
-        """Switch the prompt line between idle and busy, never for a blink.
-
-        A command that finishes within BUSY_DELAY never dims the prompt, so
-        short commands do not flicker; a longer one looks like a terminal with
-        no prompt, because the line is greyed out and cannot take input.
-        """
-        busy = bool(self.running or self.shell_running)
-        if self.pending_prompt is not None:
-            busy = False
-        if busy:
-            if self._busy_since is None:
-                self._busy_since = time.monotonic()
-            elif time.monotonic() - self._busy_since >= BUSY_DELAY:
-                self._set_prompt_busy(True)
-        else:
-            self._busy_since = None
-            self._set_prompt_busy(False)
-        self.root.after(100, self._watch_busy)
+            self.prompt_label.grid()
+            self.cmd_entry.grid()
+            if self.root.focus_get() == self.log_text:
+                self._focus_prompt()
 
     def _copy_text(self, text: str) -> None:
         """Put text on the clipboard and report its length in the status bar."""
@@ -1588,7 +1561,7 @@ class RelayGUI(OptionsMixin, DialogMixin):
             self._copy_text(text)
         elif self.pending_prompt is not None:
             # ^C at a question answers nothing: drop it, like Ctrl+C on input().
-            self._append(f"{self.prompt_var.get()}{self.cmd_var.get()}^C\n")
+            self._append(f"{self.prompt_hint}{self.cmd_var.get()}^C\n")
             self.pending_prompt = None
             self.prompt_hint = ""
             self.cmd_var.set("")
@@ -1597,7 +1570,7 @@ class RelayGUI(OptionsMixin, DialogMixin):
         elif self._interrupt_shell():
             self._append("^C\n")
             self.status_var.set("interrupted")
-        else:
+        elif not self._prompt_busy:
             # Nothing selected and nothing running: behave like ^C on an empty prompt.
             self._append(f"{self.prompt_var.get()} {self.cmd_var.get()}^C\n")
             self.cmd_var.set("")
@@ -1613,6 +1586,17 @@ class RelayGUI(OptionsMixin, DialogMixin):
         self.cmd_entry.focus_set()
 
     # ---------- Log output and prompt ----------
+    def _reveal_prompt(self, *_args) -> None:
+        """Bring the active input line back into view when typing resumes."""
+        self.log_text.see("end")
+
+    def _size_prompt_line(self, event=None) -> None:
+        """Fit the embedded input row to the text area and its font."""
+        padding = self.log_text.winfo_pixels(self.log_text.cget("padx"))
+        self.cmd_bar.configure(
+            width=max(1, self.log_text.winfo_width() - 2 * padding),
+            height=self.cmd_entry.winfo_reqheight())
+
     def _write_banner(self) -> None:
         """Print the startup banner with the shell path and usage hints."""
         self._append(
@@ -1664,11 +1648,11 @@ class RelayGUI(OptionsMixin, DialogMixin):
             newline = "\n" if has_newline else ""
             tag = self._line_tag(body)
             if body.startswith(LOG_PREFIX):
-                self.log_text.insert("end", LOG_PREFIX, "accent")
+                self.log_text.insert(self.cmd_bar, LOG_PREFIX, "accent")
                 self.log_text.insert(
-                    "end", body[len(LOG_PREFIX):] + newline, tag)
+                    self.cmd_bar, body[len(LOG_PREFIX):] + newline, tag)
             else:
-                self.log_text.insert("end", body + newline, tag)
+                self.log_text.insert(self.cmd_bar, body + newline, tag)
         try:
             last_line = int(self.log_text.index("end-1c").split(".")[0])
             # Keep the buffer bounded so long-running commands cannot grow it
@@ -1687,7 +1671,7 @@ class RelayGUI(OptionsMixin, DialogMixin):
     def _clear_log(self, event=None) -> str:
         """Clear the log (Ctrl+L, clear, cls) and keep typing state intact."""
         self.log_text.configure(state="normal")
-        self.log_text.delete("1.0", "end")
+        self.log_text.delete("1.0", self.cmd_bar)
         self.log_text.configure(state="disabled")
         self.log_text.see("end")
         return "break"
@@ -1829,7 +1813,7 @@ class RelayGUI(OptionsMixin, DialogMixin):
             # The command line asks which branch to clone when nobody said;
             # Enter keeps the repository default. Same question, same default.
             self._ask(
-                "branch to clone (Enter = default branch): ", "branch> ",
+                "branch to clone (Enter = default branch):",
                 lambda answer: self._begin_clone(
                     url, dest, remote, options, dry_run, answer))
             return
