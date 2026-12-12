@@ -39,7 +39,7 @@ class LauncherTests(TempCase):
 class GuiHelpersTests(TempCase):
     def test_terminal_help_uses_cli_help_for_top_level_and_subcommands(self):
         terminal = SimpleNamespace(_append=Mock())
-        for command in ("", "clone", "traffic", "fetch-all"):
+        for command in ("", "check", "clone", "branches", "cache", "traffic", "fetch", "fetch-all"):
             with self.subTest(command=command):
                 args = [command, "--help"] if command else ["--help"]
                 gui_module.RelayGUI._git_relay(terminal, args)

@@ -1,4 +1,6 @@
+import argparse
 import io
+import re
 from contextlib import redirect_stderr, redirect_stdout
 from unittest.mock import patch
 
@@ -26,11 +28,20 @@ class CliTests(TempCase):
         with redirect_stdout(output), self.assertRaises(SystemExit) as result:
             git_relay.main(["--help"])
         self.assertEqual(result.exception.code, 0)
-        help_text = output.getvalue()
-        for option in ("--profile", "--cache", "--no-cache", "--resume", "--no-resume",
-                       "--force", "--month", "--from", "--to", "fetch-all", "--limit"):
-            self.assertIn(option, help_text)
-        self.assertIn("git-relay fetch-all [-h] [--dry-run]", help_text)
+        summary = output.getvalue().split("Options per command", 1)[1]
+        commands = next(action.choices for action in git_relay.build_parser()._actions
+                        if isinstance(action, argparse._SubParsersAction))
+        usages = dict(re.findall(r"^  git-relay (\S+)(.*(?:\n(?!  git-relay ).*)*)", summary, re.M))
+        for name, command in commands.items():
+            with self.subTest(command=name):
+                self.assertIn(name, usages)
+                detailed = command.format_help()
+                for action in command._actions:
+                    for option in action.option_strings:
+                        pattern = rf"(?<![\w-]){re.escape(option)}(?![\w-])"
+                        self.assertRegex(detailed, pattern)
+                        if action.dest != "help":
+                            self.assertRegex(usages[name], pattern)
 
     def test_clone_overrides_and_shared_history(self):
         with patch.object(git_relay, "clone") as clone, patch.object(git_relay, "prompt_branch") as prompt:

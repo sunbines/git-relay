@@ -83,21 +83,22 @@ def build_parser(command: str = "") -> argparse.ArgumentParser:
         epilog=(
             "Examples:\n"
             "  git-relay gui\n"
-            "  git-relay check\n"
+            "  git-relay check --repo URL\n"
             "  git-relay config > git-relay.toml\n"
-            "  git-relay clone https://github.com/ceph/ceph.git\n"
-            "  git-relay clone --depth 1 URL ceph\n"
-            "  git-relay clone --cache --resume URL ceph\n"
+            "  git-relay branches URL\n"
+            "  git-relay clone --select-branch --depth 1 URL ceph\n"
+            "  git-relay clone --safe-replace --cache --resume URL ceph\n"
+            "  git-relay clone --lfs --sparse src --sparse docs URL\n"
             "  git-relay clone --recurse-submodules URL\n"
             "  git-relay submodules ceph\n"
-            "  git-relay fetch ceph\n"
+            "  git-relay fetch ceph --branch main\n"
             "  git-relay pull ceph --branch main\n"
             "  git-relay push ceph --mode direct\n"
             f"  git-relay history          (latest {relay_history.DEFAULT_SHOW} entries)\n"
             "  git-relay history -n 100\n"
-            "  git-relay history --all\n"
             "  git-relay --profile office fetch-all --dry-run\n"
-            "  git-relay traffic --month current"
+            "  git-relay traffic --month current --by-repo --csv\n"
+            "  git-relay cache prune --older-than 30 --dry-run"
         ))
     parser.add_argument(
         "-c", "--config", default=None,
@@ -143,17 +144,18 @@ def build_parser(command: str = "") -> argparse.ArgumentParser:
         "--path", action="store_true",
         help="print the history file path and exit")
     p_history.set_defaults(func="history")
-    traffic = sub.add_parser("traffic", help="show payload bytes by relay host and date")
+    traffic = sub.add_parser("traffic", help="show downloaded, returned and uploaded payload bytes")
     traffic.add_argument("--month", help="YYYY-MM, current, or previous")
     traffic.add_argument("--from", dest="start", help="inclusive start date (YYYY-MM-DD)")
     traffic.add_argument("--to", dest="end", help="inclusive end date (YYYY-MM-DD)")
     traffic.add_argument("--by-repo", action="store_true", help="group by relay and repository")
-    traffic.add_argument("--csv", action="store_true", help="write raw byte counts as CSV")
+    traffic.add_argument("--csv", action="store_true", help="write CSV to stdout using raw byte counts")
     branches = sub.add_parser("branches", help="list an upstream repository's branches through the relay")
     branches.add_argument("url", help="upstream Git URL")
     cache = sub.add_parser("cache", help="list or prune the relay's cache")
-    cache.add_argument("action", choices=("list", "prune"))
-    cache.add_argument("--older-than", type=int, default=30, metavar="DAYS", help="minimum age for pruning")
+    cache.add_argument("action", choices=("list", "prune"), help="inspect cache entries or remove expired ones")
+    cache.add_argument("--older-than", type=int, default=30, metavar="DAYS",
+                       help="prune entries older than DAYS (default: %(default)s)")
     cache.add_argument("--dry-run", action="store_true", help="preview pruning without removing entries")
     sub.add_parser("profiles", help="list saved relay profiles")
     batch = sub.add_parser("fetch-all", help="fetch every repository in git.repositories")
@@ -175,9 +177,11 @@ def build_parser(command: str = "") -> argparse.ArgumentParser:
     replace_dest.add_argument("--safe-replace", action="store_true",
                               help="replace an existing destination after checkout succeeds")
     p_clone.add_argument("--lfs", action=argparse.BooleanOptionalAction, default=None,
-                         help="fetch Git LFS objects on the relay")
-    p_clone.add_argument("--sparse", metavar="DIR", action="append", help="check out this directory (repeatable)")
-    p_clone.add_argument("--select-branch", action="store_true", help="list upstream branches before choosing")
+                         help="fetch Git LFS objects on the relay; requires Git LFS on both hosts")
+    p_clone.add_argument("--sparse", metavar="DIR", action="append",
+                         help="limit checkout to DIR (repeatable); Git history still transfers")
+    p_clone.add_argument("--select-branch", action="store_true",
+                         help="list upstream branches before the prompt or open the GUI branch picker")
     p_clone.add_argument("--cache", action=argparse.BooleanOptionalAction, default=None,
                          help="reuse the relay mirror for full-history clones without submodules")
     p_clone.add_argument("--resume", action=argparse.BooleanOptionalAction, default=None,
