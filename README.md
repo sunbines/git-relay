@@ -108,8 +108,8 @@ sudo mv /tmp/git-relay.toml /etc/git-relay/git-relay.toml
 
 ## 图标
 
-程序图标是 Git 官方 logomark（橙色菱形加白色分支节点），取自 [git-scm.com/community/logos](https://git-scm.com/community/logos)：
+程序图标是红色圆角方块 + 白色 Git 分支图形 + 底部两层橙色波浪（分支图形取自 Git 官方 logomark，[git-scm.com/community/logos](https://git-scm.com/community/logos)）：
 
 > Git Logo by Jason Long is licensed under the [Creative Commons Attribution 3.0 Unported License](https://creativecommons.org/licenses/by/3.0/).
 
-矢量原图保存在 `packaging/git-relay-icon.svg`，运行 `python script/make-icon.py` 可重新生成 `packaging/git-relay.ico`（节点在原图中是透明的，这里填成白色以便在深色任务栏上可见）。
+图形不是外部矢量文件，而是 `script/make-icon.py` 里的几何定义：脚本用标准库自己画多边形、扫描线填充、4 倍超采样（≤32px 用 8 倍），一次生成 16/24/32/48/64/128/256 七个尺寸并打包成 `packaging/git-relay.ico`。改了配色或形状后运行 `python script/make-icon.py` 重新生成，再重新打包即可。
