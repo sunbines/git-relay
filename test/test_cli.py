@@ -77,7 +77,7 @@ class CliTests(TempCase):
     def test_traffic_filter_errors_and_reporting(self):
         relay_traffic.record("192.0.2.12", 20, 30)
         output = self.run_cli("traffic", "--month", "current")[1]
-        self.assertEqual(output.splitlines()[1].split(), ["192.0.2.12", "20", "B", "30", "B"])
+        self.assertEqual(output.splitlines()[1].split(), ["192.0.2.12", "20", "B", "30", "B", "0", "B"])
         self.assertEqual(self.run_cli("traffic", "--month", "invalid")[0], 1)
         self.assertEqual(relay_history.entries(), [])
 

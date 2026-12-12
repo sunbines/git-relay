@@ -11,6 +11,31 @@ from support import ROOT, TempCase
 import relay_common as common
 
 
+class SafeReplacementTests(TempCase):
+    def test_publish_restores_original_after_failed_rename(self):
+        dest = self.root / "repository"
+        dest.mkdir()
+        (dest / "old.txt").write_text("keep")
+        stage = common.prepare_stage(dest, safe_replace=True)
+        (stage / "new.txt").write_text("replace")
+        self.assertTrue((dest / "old.txt").exists())
+        replace = os.replace
+
+        def fail_stage(source, target):
+            if source == stage:
+                raise PermissionError("destination locked")
+            replace(source, target)
+
+        with patch.object(os, "replace", side_effect=fail_stage), self.assertRaises(PermissionError):
+            common.publish_clone(stage, dest, safe_replace=True)
+        self.assertEqual((dest / "old.txt").read_text(), "keep")
+        self.assertEqual(list(self.root.glob(".repository.backup-*")), [])
+
+        common.publish_clone(stage, dest, safe_replace=True)
+        self.assertEqual((dest / "new.txt").read_text(), "replace")
+        self.assertFalse((dest / "old.txt").exists())
+
+
 class ConfigurationTests(TempCase):
     def test_defaults_with_no_file(self):
         remote, clone, git = common.load_config(self.root / "missing.toml")

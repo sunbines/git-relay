@@ -8,8 +8,8 @@ import shlex
 import time
 from uuid import UUID, uuid4
 
-from relay_common import RelayError, log, warn
-from relay_history import state_directory
+from relay_common import RelayError, check_cancelled, log, warn
+from relay_history import retrying, state_directory
 
 ARCHIVE_TTL_HOURS = 48
 
@@ -124,6 +124,9 @@ def resumable_archive(runner, command: str, dest: Path, cache_dir: str, limit: i
             token.write_text(job, encoding="ascii")
             partial.unlink(missing_ok=True)
         for attempt in range(2):
+            check_cancelled()
+            if attempt:
+                retrying()
             offset = partial.stat().st_size if partial.exists() else 0
             if offset:
                 log(f"resuming clone archive from byte {offset:,}")
@@ -140,6 +143,7 @@ def resumable_archive(runner, command: str, dest: Path, cache_dir: str, limit: i
                 digest = hashlib.sha256()
                 with partial.open("rb") as handle:
                     for chunk in iter(lambda: handle.read(1024 * 1024), b""):
+                        check_cancelled()
                         digest.update(chunk)
                 if digest.hexdigest() == stats.archive_sha256:
                     yield partial

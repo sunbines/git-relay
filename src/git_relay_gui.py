@@ -25,9 +25,12 @@ from dataclasses import replace
 from pathlib import Path
 
 import tkinter as tk
+from tkinter import ttk
 
 from git_relay import build_parser
 from relay_common import (
+    CANCEL_EVENT,
+    Cancelled,
     BRANCH_PROMPT,
     BRANCH_PROMPT_SECONDS,
     VERSION,
@@ -49,6 +52,8 @@ from relay_ops import (
     fetch_all,
     fetch_remote,
     fetch_submodules,
+    list_branches,
+    manage_cache,
     pull_remote,
     push_remote,
 )
@@ -128,16 +133,19 @@ def _inject_progress(command: str) -> str:
 _CLONE_VALUE_FLAGS = {
     "--depth": "depth", "-b": "branch", "--branch": "branch",
     "-j": "jobs", "--jobs": "jobs",
+    "--sparse": "sparse",
 }
 
 
 _CLONE_SWITCHES = {
     "--recurse-submodules": "submodules", "--recursive": "submodules",
     "--force": "force", "--dry-run": "dry_run",
+    "--safe-replace": "safe_replace", "--select-branch": "select_branch",
 }
 
 _CLONE_OVERRIDES = {"--cache": ("cache", True), "--no-cache": ("cache", False),
-                    "--resume": ("resume", True), "--no-resume": ("resume", False)}
+                    "--resume": ("resume", True), "--no-resume": ("resume", False),
+                    "--lfs": ("lfs", True), "--no-lfs": ("lfs", False)}
 
 
 _CLONE_IGNORED = {
@@ -193,7 +201,7 @@ def _parse_clone_args(argv: list[str]) -> dict | None:
     """
     parsed: dict = {"url": "", "dest": "", "depth": None, "branch": None,
                     "jobs": None, "submodules": False, "direct": False,
-                    "force": False, "dry_run": False}
+                    "force": False, "dry_run": False, "sparse": []}
     positional: list[str] = []
     index = 0
     paths_only = False
@@ -231,6 +239,8 @@ def _parse_clone_args(argv: list[str]) -> dict | None:
                     raise ValueError(f"-j/--jobs expects an integer: {value}")
                 if parsed["jobs"] < 1:
                     raise ValueError("jobs must be greater than 0")
+            elif key == "sparse":
+                parsed["sparse"].append(value)
             else:
                 parsed["branch"] = value
         elif arg in _CLONE_SWITCHES:
@@ -250,6 +260,8 @@ def _parse_clone_args(argv: list[str]) -> dict | None:
                          "[--branch B] [--recurse-submodules]")
     if len(positional) > 2:
         return None
+    if parsed["force"] and parsed.get("safe_replace"):
+        raise ValueError("choose either --force or --safe-replace")
     parsed["url"] = positional[0]
     if len(positional) == 2:
         parsed["dest"] = positional[1]
@@ -458,6 +470,7 @@ class RelayGUI(OptionsMixin, DialogMixin):
         self._result_message = ""
         self._success_message = ""
         self._relay_active = False
+        self._task_cancel: threading.Event | None = None
         self._closing_confirmed = False
         self.log_queue: queue.Queue = queue.Queue()
 
@@ -553,6 +566,7 @@ class RelayGUI(OptionsMixin, DialogMixin):
         self.shell_running = False
         self._relay_active = False
         self._shell_proc = None
+        self._task_cancel = None
         self._set_buttons(True)
         self._append("[git-relay] the previous task had finished but the UI was not reset; recovered\n")
         self._refresh_prompt()
@@ -746,6 +760,7 @@ class RelayGUI(OptionsMixin, DialogMixin):
         self.menu.add_separator()
         self.menu.add_command(label="Copy", command=self._copy_selection,
                               accelerator="Ctrl+C")
+        self.menu.add_command(label="Cancel task", command=self._cancel_active_task)
         self.menu.add_command(label="Paste", command=self._paste_clipboard,
                               accelerator="Ctrl+Shift+V")
         self.menu.add_command(label="Clear", command=self._clear_log,
@@ -902,7 +917,7 @@ class RelayGUI(OptionsMixin, DialogMixin):
         "wc", "which",
     )
     # Subcommands of the terminal's own entry point (see _git_relay).
-    _RELAY_COMMANDS = ("check", "clone", "config", "fetch", "fetch-all", "gui", "history",
+    _RELAY_COMMANDS = ("branches", "cache", "check", "clone", "config", "fetch", "fetch-all", "gui", "history",
                        "profiles", "traffic",
                        "pull", "push", "submodules")
 
@@ -1366,6 +1381,8 @@ class RelayGUI(OptionsMixin, DialogMixin):
 
     def _update_shell_status(self) -> None:
         """Refresh the status bar with progress or elapsed time."""
+        if self._task_cancel is not None and self._task_cancel.is_set():
+            return
         elapsed = int(time.monotonic() - self.shell_started)
         if self.shell_progress:
             self.status_var.set(f"{self.shell_progress}  ·  {elapsed}s")
@@ -1386,6 +1403,7 @@ class RelayGUI(OptionsMixin, DialogMixin):
 
     def _finish_run_state(self) -> None:
         """Release every run flag and re-enable the buttons after a failure."""
+        self._cancel_active_task()
         self.shell_running = False
         self._relay_active = False
         self.running = False
@@ -1433,11 +1451,12 @@ class RelayGUI(OptionsMixin, DialogMixin):
             self._refresh_prompt()
             if self._relay_active:
                 self._relay_active = False
+                self._task_cancel = None
                 self.running = False
                 self._set_buttons(True)
                 ok = not failed and payload in (0, None)
                 self.status_var.set(
-                    self._pending_success if ok else "failed")
+                    self._pending_success if ok else "cancelled" if payload == 130 else "failed")
                 self._refresh_prompt()
             elif not self.running:
                 self.status_var.set("ready")
@@ -1712,6 +1731,7 @@ class RelayGUI(OptionsMixin, DialogMixin):
             self._append(f"{self.prompt_hint}{self.cmd_var.get()}^C\n")
             self._cancel_prompt_countdown()
             if self.pending_history is not None:
+                self.pending_history.metrics.status = "cancelled"
                 self.pending_history.save()
                 self.pending_history = None
             self.pending_prompt = None
@@ -1719,6 +1739,8 @@ class RelayGUI(OptionsMixin, DialogMixin):
             self.cmd_var.set("")
             self._refresh_prompt()
             self.status_var.set("interrupted")
+        elif self._cancel_active_task():
+            pass
         elif self._interrupt_shell():
             self._append("^C\n")
             self.status_var.set("interrupted")
@@ -1727,6 +1749,13 @@ class RelayGUI(OptionsMixin, DialogMixin):
             self._append(f"{self.prompt_var.get()} {self.cmd_var.get()}^C\n")
             self.cmd_var.set("")
         return "break"
+
+    def _cancel_active_task(self) -> bool:
+        if not self.running or self._task_cancel is None:
+            return False
+        self._task_cancel.set()
+        self.status_var.set("cancelling task…")
+        return True
 
     def _paste_clipboard(self) -> None:
         """Insert clipboard text at the cursor in the command entry."""
@@ -1843,6 +1872,7 @@ class RelayGUI(OptionsMixin, DialogMixin):
         """Log an error line and flag the status bar as failed."""
         self._append(f"[git-relay] error: {message}\n")
         self.status_var.set("failed")
+        relay_history.set_result("failed")
 
     # ---------- git-relay command ----------
     def _git_relay(self, args: list[str], line: str = "") -> None:
@@ -1926,24 +1956,50 @@ class RelayGUI(OptionsMixin, DialogMixin):
         if sub == "clone":
             self._relay_clone(tail)
         elif sub == "check":
-            self._test_connection()
+            try:
+                positional, flags, unknown = _split_flags(tail, {"--repo"}, set())
+                if positional or unknown:
+                    raise ValueError("usage: git-relay check [--repo URL]")
+                self._test_connection(str(flags.get("--repo", "")))
+            except ValueError as exc:
+                self._error(str(exc))
         elif sub == "config":
             self._print_config()
         elif sub == "history":
             self._show_history(tail)
         elif sub == "traffic":
             try:
-                positional, flags, unknown = _split_flags(tail, {"--month", "--from", "--to"}, set())
+                positional, flags, unknown = _split_flags(tail, {"--month", "--from", "--to"}, {"--by-repo", "--csv"})
                 if positional or unknown:
                     raise ValueError("traffic takes --month or --from/--to filters")
                 bounds = relay_traffic.period(flags.get("--month", ""), flags.get("--from", ""),
                                               flags.get("--to", ""))
-                self._append(relay_traffic.report(bounds) + "\n")
+                render = relay_traffic.export_csv if flags.get("--csv") else relay_traffic.report
+                self._append(render(bounds, by_repo=bool(flags.get("--by-repo"))).rstrip("\n") + "\n")
             except (OSError, ValueError) as exc:
                 self._error(str(exc))
         elif sub == "profiles":
             entries = sorted(profiles_directory(self.config_path).glob("*.toml"))
             self._append("\n".join(entry.stem for entry in entries) + "\n")
+        elif sub in ("branches", "cache"):
+            try:
+                args = build_parser(sub).parse_args(tail)
+                remote = self._remote_from_fields()
+            except SystemExit:
+                self._error(f"invalid arguments; see git-relay {sub} --help")
+                return
+            except RelayError as exc:
+                self._error(str(exc))
+                return
+            remote_git, cache_dir = self.options.remote_git, self.git.cache_dir
+            if sub == "branches":
+                def action():
+                    for branch in list_branches(remote, args.url, self.verbose, remote_git):
+                        print(branch)
+            else:
+                def action():
+                    print(manage_cache(remote, self.verbose, cache_dir, args.action, args.older_than, args.dry_run))
+            self._start_relay(sub, action, f"{sub} done")
         elif sub == "fetch-all":
             if tail not in ([], ["--dry-run"]):
                 self._error("usage: git-relay fetch-all [--dry-run]")
@@ -1990,6 +2046,8 @@ class RelayGUI(OptionsMixin, DialogMixin):
             options = self._options_from_fields()
             options.cache = parsed.get("cache", options.cache)
             options.resume = parsed.get("resume", options.resume)
+            options.lfs = parsed.get("lfs", options.lfs)
+            options.sparse = tuple(parsed["sparse"] or options.sparse)
             if parsed["depth"] is not None:
                 options.depth = parsed["depth"]
             if parsed["branch"]:
@@ -2011,21 +2069,61 @@ class RelayGUI(OptionsMixin, DialogMixin):
         except RelayError as exc:
             self._error(f"invalid settings: {exc}")
             return
+        safe_replace = parsed.get("safe_replace", False)
         self._choose_clone_branch(url, dest, remote, options, parsed["dry_run"],
-                                  parsed["force"] or self.force_clone)
+                                  parsed["force"] or (self.force_clone and not safe_replace),
+                                  safe_replace=safe_replace, select_branch=parsed.get("select_branch", False))
 
     def _choose_clone_branch(self, url: str, dest: Path, remote, options,
-                             dry_run: bool, force: bool) -> None:
+                             dry_run: bool, force: bool, *, safe_replace: bool = False,
+                             select_branch: bool = False) -> None:
         def begin(answer: str = "") -> None:
-            self._begin_clone(url, dest, remote, options, dry_run, force, answer)
+            self._begin_clone(url, dest, remote, options, dry_run, force, answer,
+                              safe_replace=safe_replace)
 
-        if options.branch:
+        if options.branch or dry_run:
             begin()
+        elif select_branch:
+            def choose(branches: list[str]) -> None:
+                self._show_branch_picker(branches, begin)
+            self._start_task("List branches", lambda: list_branches(remote, url, self.verbose, options.remote_git),
+                             "branches loaded", on_done=choose)
         else:
             self._ask(f"{BRANCH_PROMPT}:", begin)
 
+    def _show_branch_picker(self, branches: list[str], begin) -> None:
+        win = tk.Toplevel(self.root)
+        win.title("Choose branch")
+        win.transient(self.root)
+        win.resizable(False, False)
+        frame = ttk.Frame(win, padding=12)
+        frame.grid(sticky="nsew")
+        choices = ttk.Combobox(frame, values=("(Default branch)", *branches), state="readonly", width=36)
+        choices.current(0)
+        choices.grid(row=0, column=0, columnspan=2, sticky="ew", pady=(0, 12))
+        selected = None
+
+        def accept() -> None:
+            nonlocal selected
+            selected = choices.get() if choices.current() else ""
+            win.destroy()
+
+        self._button(frame, "Cancel", win.destroy).grid(row=1, column=0, sticky="e")
+        self._button(frame, "Clone", accept, accent=True).grid(row=1, column=1, sticky="e")
+        win.bind("<Escape>", lambda _event: win.destroy())
+        win.bind("<Return>", lambda _event: accept())
+        win.update_idletasks()
+        win.grab_set()
+        choices.focus_set()
+        win.wait_window()
+        if selected is None:
+            relay_history.set_result("cancelled")
+            self.status_var.set("cancelled")
+        else:
+            begin(selected)
+
     def _begin_clone(self, url: str, dest: Path, remote, options,
-                     dry_run: bool, force: bool, branch: str) -> None:
+                     dry_run: bool, force: bool, branch: str, *, safe_replace: bool = False) -> None:
         """Start the relay clone once the branch question (if any) is answered."""
         if branch:
             options.branch = branch
@@ -2040,7 +2138,8 @@ class RelayGUI(OptionsMixin, DialogMixin):
         self._start_relay(
             f"clone {url}",
             lambda: clone(url, dest, remote, options, self.verbose,
-                          dry_run=dry_run, force=force, working_dir=working_dir, cache_dir=cache_dir),
+                          dry_run=dry_run, force=force, safe_replace=safe_replace,
+                          working_dir=working_dir, cache_dir=cache_dir),
             f"clone done: {dest}")
 
     def _relay_submodules(self, argv: list[str]) -> None:
@@ -2251,7 +2350,7 @@ class RelayGUI(OptionsMixin, DialogMixin):
         self._start_task(names[kind], action, f"{names[kind]} done: {dest}")
 
     def _start_task(self, name: str, action, success_status: str,
-                    notify: bool = False, success_message: str = "") -> None:
+                    notify: bool = False, success_message: str = "", *, on_done=None) -> None:
         """Run action on a daemon thread, funnelling its output into log_queue.
 
         With notify=True the outcome is also announced in a popup, together
@@ -2274,24 +2373,32 @@ class RelayGUI(OptionsMixin, DialogMixin):
         self._refresh_prompt()
         self._append(f"\n=== {name} ===\n")
         self.log_queue = queue.Queue()
-        writer = QueueWriter(self.log_queue)
+        output = self.log_queue
+        writer = QueueWriter(output)
         history = relay_history.take_run()
+        cancel = self._task_cancel = threading.Event()
 
         def worker() -> None:
             """Run the task with stdout/stderr redirected, then signal the Tk loop."""
             stdout, stderr = sys.stdout, sys.stderr
             sys.stdout = writer
             sys.stderr = writer
+            token = CANCEL_EVENT.set(cancel)
             try:
                 with relay_history.resume(history):
-                    action()
-                self.log_queue.put(("done", None))
+                    result = action()
+                    continuation = relay_history.take_run() if on_done else None
+                completion = ("continue", (on_done, result, continuation)) if on_done else ("done", None)
+            except Cancelled:
+                completion = ("cancelled", None)
             except RelayError as exc:
-                self.log_queue.put(("error", str(exc)))
+                completion = ("error", str(exc))
             except Exception as exc:
-                self.log_queue.put(("error", f"{type(exc).__name__}: {exc}"))
+                completion = ("error", f"{type(exc).__name__}: {exc}")
             finally:
+                CANCEL_EVENT.reset(token)
                 sys.stdout, sys.stderr = stdout, stderr
+            output.put(completion)
 
         # Worker output reaches the widgets only through _poll_log on the Tk event loop.
         self._worker = threading.Thread(target=worker, daemon=True)
@@ -2324,14 +2431,19 @@ class RelayGUI(OptionsMixin, DialogMixin):
         self._append(f"\n=== {name} ===\n")
         writer = StatusWriter(self.shell_queue)
         history = relay_history.take_run()
+        cancel = self._task_cancel = threading.Event()
 
         def worker() -> None:
             stdout, stderr = sys.stdout, sys.stderr
             sys.stdout = sys.stderr = writer
             code = 0
+            token = CANCEL_EVENT.set(cancel)
             try:
                 with relay_history.resume(history):
                     action()
+            except Cancelled as exc:
+                writer.write(f"{LOG_PREFIX}{exc}\n")
+                code = 130
             except RelayError as exc:
                 finish_progress_line()
                 writer.write(f"{LOG_PREFIX}error: {exc}\n")
@@ -2342,6 +2454,7 @@ class RelayGUI(OptionsMixin, DialogMixin):
                     f"{LOG_PREFIX}error: {type(exc).__name__}: {exc}\n")
                 code = 1
             finally:
+                CANCEL_EVENT.reset(token)
                 finish_progress_line()
                 sys.stdout, sys.stderr = stdout, stderr
             self.shell_queue.put(("end", code))
@@ -2363,6 +2476,7 @@ class RelayGUI(OptionsMixin, DialogMixin):
     def _drain_log(self) -> None:
         """Consume queued task output; reschedule the poll while work remains."""
         finished = False
+        continuation = None
         while True:
             try:
                 item = self.log_queue.get_nowait()
@@ -2374,6 +2488,12 @@ class RelayGUI(OptionsMixin, DialogMixin):
                 self._result_message = str(payload)
                 if self._task_failed:
                     self._error(self._result_message)
+                elif kind == "cancelled":
+                    self._notify_result = False
+                    self.status_var.set("cancelled")
+                elif kind == "continue":
+                    continuation = payload
+                    self.status_var.set(self._pending_success)
                 else:
                     self.status_var.set(self._pending_success)
                 finished = True
@@ -2386,10 +2506,15 @@ class RelayGUI(OptionsMixin, DialogMixin):
             # the message box runs a nested event loop.
             announce, self._notify_result = self._notify_result, False
             self.running = False
+            self._task_cancel = None
             self._set_buttons(True)
             self._refresh_prompt()
             if announce:
                 self.root.after(80, self._announce_result)
+            if continuation is not None:
+                callback, result, history = continuation
+                with relay_history.resume(history):
+                    callback(result)
         elif self.running:
             self._refresh_prompt()
             self.root.after(100, self._poll_log)
@@ -2419,7 +2544,7 @@ class RelayGUI(OptionsMixin, DialogMixin):
 
     def _on_close(self) -> None:
         """Stop any shell, confirm once if a task runs, then destroy the window."""
-        if self.shell_running:
+        if not self._cancel_active_task() and self.shell_running:
             self._interrupt_shell()
         if self.running and not self._closing_confirmed:
             # A second close during the same task exits without asking again.

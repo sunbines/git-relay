@@ -111,7 +111,7 @@ class GuiHelpersTests(TempCase):
         self.assertEqual(gui.log_text.index(gui.cmd_bar), "2.0")
 
     @unittest.skipUnless(os.name == "nt", "Requires a native Windows desktop")
-    @patch("relay_traffic.totals", return_value=[])
+    @patch("relay_traffic.details", return_value=[])
     def test_traffic_dates_are_selected_in_calendar(self, totals):
         try:
             root = tk.Tk()
@@ -132,7 +132,7 @@ class GuiHelpersTests(TempCase):
         buttons["27"].invoke()
         self.assertEqual(gui.traffic_period.get(), "Custom")
         self.assertEqual(from_button.cget("text"), "2024-02-27")
-        totals.assert_called_with(("2024-02-27", "2024-02-28"))
+        totals.assert_called_with(("2024-02-27", "2024-02-28"), by_repo=False)
 
         to_button.invoke()
         picker = gui.options_win.grab_current()
@@ -143,4 +143,4 @@ class GuiHelpersTests(TempCase):
         self.assertIn("31", [widget.cget("text") for widget in controls])
         buttons["Clear date"].invoke()
         self.assertEqual(gui.traffic_to.get(), "")
-        totals.assert_called_with(("2024-02-27", "9999-12-31"))
+        totals.assert_called_with(("2024-02-27", "9999-12-31"), by_repo=False)

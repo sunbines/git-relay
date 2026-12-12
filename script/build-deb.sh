@@ -32,5 +32,12 @@ Description: Clone and synchronize Git repositories through SSH
 EOF
 printf '%s\n' /etc/git-relay/git-relay.toml > "$stage/DEBIAN/conffiles"
 package=$output/git-relay_${version}-1_all.deb
-dpkg-deb --root-owner-group --build "$stage" "$package"
+if dpkg-deb --help | grep -q -- '--root-owner-group'; then
+    dpkg-deb --root-owner-group --build "$stage" "$package"
+elif [ "$(id -u)" -eq 0 ]; then
+    dpkg-deb --build "$stage" "$package"
+else
+    echo 'This dpkg-deb requires root or fakeroot to create a root-owned package' >&2
+    exit 1
+fi
 printf 'Built %s\n' "$package"

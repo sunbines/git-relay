@@ -352,28 +352,41 @@ class OptionsMixin:
             button.grid(row=row, column=1, sticky="w", pady=4)
             self.traffic_date_buttons.append((button, value))
         self._field(filters, 3, "Monthly budget (bytes)", self.traffic_budget_var)
+        self.traffic_budget_bar = ttk.Progressbar(filters, maximum=100)
+        self.traffic_budget_bar.grid(row=4, column=0, sticky="ew", padx=(0, 10))
+        self.traffic_budget_status = self._label(filters, "", LIGHT_DIM)
+        self.traffic_budget_status.grid(row=4, column=1, columnspan=3, sticky="w")
         meter = self._section(page, 1, "Relay traffic by address")
         meter.columnconfigure(0, weight=1)
-        columns = ("host", "upstream", "returned")
+        columns = ("host", "repository", "upstream", "returned", "uploaded")
         style = ttk.Style(meter)
         row_height = tkfont.nametofont("TkDefaultFont").metrics("linespace") + 8
         style.configure("OptionsTraffic.Treeview", rowheight=row_height)
         self.traffic_table = ttk.Treeview(meter, columns=columns, show="headings",
+                                          displaycolumns=("host", "upstream", "returned", "uploaded"),
                                           height=8, style="OptionsTraffic.Treeview")
         for name, title, width in zip(columns,
-                ("Relay host", "Downloaded", "Returned"), (145, 135, 135)):
-            anchor = "w" if name == "host" else "e"
+                ("Relay host", "Repository", "Downloaded", "Returned", "Uploaded"), (145, 180, 110, 110, 110)):
+            anchor = "w" if name in ("host", "repository") else "e"
             self.traffic_table.heading(name, text=title, anchor=anchor)
             self.traffic_table.column(name, width=width, anchor=anchor)
         self.traffic_table.grid(row=0, column=0, sticky="ew")
         scrollbar = ttk.Scrollbar(meter, command=self.traffic_table.yview)
         scrollbar.grid(row=0, column=1, sticky="ns")
-        self.traffic_table.configure(yscrollcommand=scrollbar.set)
+        horizontal = ttk.Scrollbar(meter, orient="horizontal", command=self.traffic_table.xview)
+        horizontal.grid(row=1, column=0, sticky="ew")
+        self.traffic_table.configure(yscrollcommand=scrollbar.set, xscrollcommand=horizontal.set)
         self.traffic_status = self._label(meter, "", LIGHT_DIM)
-        self.traffic_status.grid(row=1, column=0, sticky="w", pady=4)
-        self._button(meter, "Refresh", self._refresh_traffic).grid(row=2, column=0, sticky="e")
+        self.traffic_status.grid(row=2, column=0, sticky="w", pady=4)
+        actions = ttk.Frame(meter)
+        actions.grid(row=3, column=0, sticky="ew")
+        self.traffic_by_repo = tk.BooleanVar(value=False)
+        self._check(actions, "By repository", self.traffic_by_repo, self._refresh_traffic).pack(side="left")
+        self._button(actions, "Export CSV…", self._export_traffic).pack(side="right", padx=(8, 0))
+        self._button(actions, "Refresh", self._refresh_traffic).pack(side="right")
         self._hint(meter, "Downloaded: upstream Git packs received by the relay.\n"
-                          "Returned: archives and bundles received from the relay.", 3)
+                          "Returned: archives and bundles received from the relay.\n"
+                          "Uploaded: push bundles sent to the relay.", 4)
 
     def _pick_traffic_date(self, label: str, value: tk.StringVar,
                            other: tk.StringVar) -> None:
@@ -454,25 +467,53 @@ class OptionsMixin:
         picker.grab_set()
         picker.focus_force()
 
+    def _traffic_bounds(self) -> tuple[str, str] | None:
+        view = self.traffic_period.get()
+        if view == "Custom":
+            return relay_traffic.period(start=self.traffic_from.get(), end=self.traffic_to.get())
+        return relay_traffic.period(month={"This month": "current", "Last month": "previous"}.get(view, ""))
+
+    def _export_traffic(self) -> None:
+        try:
+            data = relay_traffic.export_csv(self._traffic_bounds(), by_repo=self.traffic_by_repo.get())
+            path = filedialog.asksaveasfilename(parent=self.options_win, defaultextension=".csv",
+                                                filetypes=(("CSV files", "*.csv"),))
+            if path:
+                with Path(path).open("w", encoding="utf-8-sig", newline="") as handle:
+                    handle.write(data)
+        except (ValueError, OSError) as exc:
+            self.traffic_status.configure(text=str(exc))
+
     def _refresh_traffic(self) -> None:
         view = self.traffic_period.get()
         for button, value in self.traffic_date_buttons:
             button.configure(text=(value.get() if view == "Custom" else "") or "Select date…")
+        by_repo = self.traffic_by_repo.get()
+        columns = self.traffic_table.cget("columns")
+        self.traffic_table.configure(displaycolumns=columns if by_repo else tuple(
+            column for column in columns if column != "repository"))
+        self.traffic_budget_bar.configure(value=0)
+        self.traffic_budget_status.configure(text="Monthly budget disabled")
         for row in self.traffic_table.get_children():
             self.traffic_table.delete(row)
         try:
-            if view == "Custom":
-                bounds = relay_traffic.period(start=self.traffic_from.get().strip(),
-                                              end=self.traffic_to.get().strip())
-            else:
-                bounds = relay_traffic.period(month={"This month": "current",
-                                                     "Last month": "previous"}.get(view, ""))
-            rows = relay_traffic.totals(bounds)
+            rows = relay_traffic.details(self._traffic_bounds(), by_repo=by_repo)
+            budget = int(self.traffic_budget_var.get() or 0)
+            host = relay_traffic.normalize_host(self.host_var.get())
+            if budget > 0 and host:
+                month = relay_traffic.details(relay_traffic.period(month="current"))
+                used = next((up + back + upload for address, _, up, back, upload in month if address == host), 0)
+                self.traffic_budget_bar.configure(value=min(100, used / budget * 100))
+                self.traffic_budget_status.configure(
+                    text=f"This month on {host}: {format_size(used)} / {format_size(budget)}")
+            elif budget < 0:
+                raise ValueError("Monthly budget must be non-negative.")
         except (OSError, ValueError) as exc:
             self.traffic_status.configure(text=str(exc))
             return
-        for host, upstream, returned in rows:
-            self.traffic_table.insert("", "end", values=(host, format_size(upstream), format_size(returned)))
+        for host, repo, upstream, returned, uploaded in rows:
+            self.traffic_table.insert("", "end", values=(host, repo or "(unknown)", format_size(upstream),
+                                                          format_size(returned), format_size(uploaded)))
         self.traffic_status.configure(text="" if rows else "No relay traffic recorded yet.")
 
     def _build_options_profiles(self, page: ttk.Frame) -> None:
@@ -951,10 +992,11 @@ class OptionsMixin:
         if self._save_settings():
             self._hide_options()
 
-    def _test_connection(self) -> None:
+    def _test_connection(self, repo_url: str = "") -> None:
         """Validate the fields, then run the connection check as a background task."""
         try:
             remote = self._remote_from_fields()
+            options = self._options_from_fields()
         except RelayError as exc:
             # The Options dialog covers the terminal, so the log alone would
             # read as "the click did nothing": say it in a popup as well.
@@ -962,10 +1004,11 @@ class OptionsMixin:
             self._popup("Test connection failed", f"Invalid settings: {exc}", error=True)
             return
         target = f"{remote.user}@{remote.host}:{remote.port}"
+        cache_dir = self.git.cache_dir
 
         def action() -> None:
             """Run check and turn a non-zero exit into a RelayError."""
-            if check(remote, self.verbose) != 0:
+            if check(remote, self.verbose, options=options, cache_dir=cache_dir, repo_url=repo_url) != 0:
                 raise RelayError(f"cannot connect to {target}")
 
         self._start_task("Test connection", action, "connection check passed",

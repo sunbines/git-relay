@@ -12,6 +12,7 @@ import tempfile
 import threading
 import time
 import warnings
+from concurrent.futures import ThreadPoolExecutor
 from pathlib import Path
 from typing import BinaryIO, Callable
 
@@ -19,12 +20,16 @@ import relay_history
 import relay_traffic
 
 from relay_common import (
+    Cancelled,
     MIB,
     PASSWORD_ENV,
     ProgressReporter,
     RelayError,
     Remote,
     RemoteStats,
+    cancel_resource,
+    check_cancelled,
+    format_size,
     log,
     no_window_kwargs,
     warn,
@@ -69,30 +74,30 @@ def stream_download(stream: BinaryIO, path: Path,
             f"({speed / MIB:.2f} MiB/s)")
 
 
-def stream_upload(stream: BinaryIO, path: Path,
-                  progress: ProgressReporter) -> None:
-    """Copy path into a remote stream in 1 MiB chunks while reporting throughput."""
-    total = 0
-    started = time.monotonic()
-    with open(path, "rb") as fh:
-        while True:
-            chunk = fh.read(MIB)
-            if not chunk:
-                break
-            stream.write(chunk)
-            # Flush per chunk so buffered backends (Paramiko) keep feeding the
-            # remote side.
-            stream.flush()
-            total += len(chunk)
-            elapsed = time.monotonic() - started
-            speed = total / elapsed if elapsed > 0 else 0.0
-            progress.update(f"upload {total / MIB:.1f} MiB "
-                            f"({speed / MIB:.2f} MiB/s)")
-    elapsed = time.monotonic() - started
-    progress.end()
-    speed = total / elapsed if elapsed > 0 else 0.0
-    log(f"upload complete: {total / MIB:.1f} MiB in {elapsed:.1f}s "
-        f"({speed / MIB:.2f} MiB/s)")
+def stream_upload(stream: BinaryIO, path: Path, progress: ProgressReporter,
+                  stats: RemoteStats | None = None) -> None:
+    """Upload the bundle and retain bytes sent even when an attempt fails."""
+    if stats is None:
+        stats = RemoteStats()
+    started = time.monotonic_ns()
+    try:
+        with path.open("rb") as source:
+            while chunk := source.read(MIB):
+                check_cancelled()
+                sent = stream.write(chunk)
+                stats.uploaded_bytes += len(chunk) if sent is None else sent
+                if sent is not None and sent != len(chunk):
+                    raise OSError("incomplete write to SSH upload stream")
+                stream.flush()
+                elapsed = max(1, time.monotonic_ns() - started)
+                progress.update(f"upload {format_size(stats.uploaded_bytes)} "
+                                f"({format_size(stats.uploaded_bytes * 1e9 / elapsed)}/s)")
+    finally:
+        stats.uploaded_ns = max(1, time.monotonic_ns() - started)
+        progress.end()
+    elapsed = stats.uploaded_ns / 1e9
+    log(f"upload complete: {format_size(stats.uploaded_bytes)} in {elapsed:.1f}s "
+        f"({format_size(stats.uploaded_bytes / elapsed)}/s)")
 
 
 def validate_remote(remote: Remote) -> None:
@@ -160,14 +165,19 @@ class Runner:
         """
         self.stats = RemoteStats()
         try:
+            check_cancelled()
             return transfer(command, path)
         finally:
             relay_history.add_transfer(self.stats.upstream_bytes, self.stats.returned_bytes,
-                                       self.stats.upstream_ns, self.stats.returned_ns)
+                                       self.stats.upstream_ns, self.stats.returned_ns,
+                                       uploaded=self.stats.uploaded_bytes,
+                                       uploaded_ns=self.stats.uploaded_ns, host=self.remote.host)
             try:
                 budget = self.remote.traffic_budget_bytes
                 crossed = relay_traffic.record(self.remote.host, self.stats.upstream_bytes,
-                                               self.stats.returned_bytes, budget)
+                                               self.stats.returned_bytes, budget,
+                                               uploaded=self.stats.uploaded_bytes,
+                                               repository=relay_history.active_repository())
                 if crossed is not None:
                     warn(f"{self.remote.host} used {crossed:,} B of its {budget:,} B monthly relay budget")
             except (OSError, OverflowError, sqlite3.Error) as exc:
@@ -248,10 +258,13 @@ class OpenSSHRunner(Runner):
 
     def run_capture(self, command: str) -> tuple[int, str, str]:
         """Run the command once with captured output and return its exit status."""
-        proc = subprocess.run(
-            self._command(command), capture_output=True, text=True,
-            stdin=subprocess.DEVNULL, env=self.env, **no_window_kwargs())
-        return proc.returncode, proc.stdout, proc.stderr
+        check_cancelled()
+        with subprocess.Popen(self._command(command), stdout=subprocess.PIPE,
+                              stderr=subprocess.PIPE, text=True, errors="replace",
+                              stdin=subprocess.DEVNULL, env=self.env,
+                              **no_window_kwargs()) as proc, cancel_resource(proc.terminate):
+            out, err = proc.communicate()
+            return proc.returncode, out, err
 
     def _download(self, command: str, path: Path, *, append: bool = False) -> int:
         """Stream ssh stdout into path while a thread forwards stderr."""
@@ -268,8 +281,9 @@ class OpenSSHRunner(Runner):
             target=pump_stderr, args=(reader, forwarder), daemon=True)
         thread.start()
         try:
-            stream_download(proc.stdout, path, self.progress, self.stats, append=append)
-            return proc.wait()
+            with cancel_resource(proc.terminate):
+                stream_download(proc.stdout, path, self.progress, self.stats, append=append)
+                return proc.wait()
         finally:
             proc.stdout.close()
             if proc.poll() is None:
@@ -299,14 +313,15 @@ class OpenSSHRunner(Runner):
             target=drain_stream, args=(proc.stdout,), daemon=True)
         drain.start()
         try:
-            try:
-                stream_upload(proc.stdin, path, self.progress)
-            finally:
+            with cancel_resource(proc.terminate):
                 try:
-                    proc.stdin.close()
-                except OSError:
-                    pass
-            return proc.wait()
+                    stream_upload(proc.stdin, path, self.progress, self.stats)
+                finally:
+                    try:
+                        proc.stdin.close()
+                    except OSError:
+                        pass
+                return proc.wait()
         finally:
             if proc.poll() is None:
                 proc.terminate()
@@ -333,6 +348,7 @@ class ParamikoRunner(Runner):
 
     def _connect(self):
         """Open and authenticate an SSH client for the configured remote."""
+        check_cancelled()
         client = self.paramiko.SSHClient()
         # Accept the host key on first connect; switch back to RejectPolicy
         # for strict verification.
@@ -353,7 +369,11 @@ class ParamikoRunner(Runner):
         if self.remote.key:
             kwargs["key_filename"] = str(Path(self.remote.key).expanduser())
         try:
-            client.connect(**kwargs)
+            with cancel_resource(client.close):
+                client.connect(**kwargs)
+        except Cancelled:
+            client.close()
+            raise
         except Exception as exc:
             client.close()
             raise RelayError(
@@ -365,15 +385,21 @@ class ParamikoRunner(Runner):
         """Run a command and return (exit code, decoded stdout, decoded stderr)."""
         client = self._connect()
         try:
-            stdin, stdout, stderr = client.exec_command(command)
-            stdin.close()
-            # Read both streams to EOF first; waiting for the exit status with
-            # unread output can fill the channel window and deadlock.
-            out = stdout.read().decode("utf-8", "replace")
-            err = stderr.read().decode("utf-8", "replace")
-            # recv_exit_status blocks until the remote process has exited.
-            rc = stdout.channel.recv_exit_status()
-            return rc, out, err
+            with cancel_resource(client.close):
+                stdin, stdout, stderr = client.exec_command(command)
+                stdin.close()
+                # Drain both streams before querying the status, since they
+                # share the same channel window.
+                with ThreadPoolExecutor(max_workers=1) as pool:
+                    errors = pool.submit(stderr.read)
+                    try:
+                        out = stdout.read().decode("utf-8", "replace")
+                        err = errors.result().decode("utf-8", "replace")
+                    except BaseException:
+                        client.close()
+                        raise
+                rc = stdout.channel.recv_exit_status()
+                return rc, out, err
         finally:
             client.close()
 
@@ -381,25 +407,26 @@ class ParamikoRunner(Runner):
         """Stream channel stdout into path while a thread forwards stderr."""
         client = self._connect()
         try:
-            stdin, stdout, stderr = client.exec_command(command, timeout=None)
-            stdin.close()
-            forwarder = StderrForwarder(self.stats, self.progress)
-            # Drain stderr concurrently so the channel window never fills up.
-            thread = threading.Thread(
-                target=pump_stderr,
-                args=(stderr.channel.recv_stderr, forwarder), daemon=True)
-            thread.start()
-            try:
-                stream_download(ChannelReader(stdout.channel), path,
-                                self.progress, self.stats, append=append)
-                # The exit status is only meaningful once all output is consumed.
-                rc = stdout.channel.recv_exit_status()
-            finally:
-                thread.join(timeout=5)
-                forwarder.flush()
-            if rc != 0 and self.verbose:
-                warn("remote command failed; see the output above")
-            return rc
+            with cancel_resource(client.close):
+                stdin, stdout, stderr = client.exec_command(command, timeout=None)
+                stdin.close()
+                forwarder = StderrForwarder(self.stats, self.progress)
+                # Drain stderr concurrently so the channel window never fills up.
+                thread = threading.Thread(
+                    target=pump_stderr,
+                    args=(stderr.channel.recv_stderr, forwarder), daemon=True)
+                thread.start()
+                try:
+                    stream_download(ChannelReader(stdout.channel), path,
+                                    self.progress, self.stats, append=append)
+                    # The exit status is only meaningful once all output is consumed.
+                    rc = stdout.channel.recv_exit_status()
+                finally:
+                    thread.join(timeout=5)
+                    forwarder.flush()
+                if rc != 0 and self.verbose:
+                    warn("remote command failed; see the output above")
+                return rc
         finally:
             client.close()
 
@@ -407,31 +434,32 @@ class ParamikoRunner(Runner):
         """Stream path into channel stdin while stderr and stdout are drained."""
         client = self._connect()
         try:
-            stdin, stdout, stderr = client.exec_command(command, timeout=None)
-            forwarder = StderrForwarder(self.stats, self.progress)
-            # stdin stays open here: it carries the upload until stream_upload ends.
-            thread = threading.Thread(
-                target=pump_stderr,
-                args=(stderr.channel.recv_stderr, forwarder), daemon=True)
-            thread.start()
-            # Discard stdout as well, in case the remote writes while we upload.
-            drain = threading.Thread(
-                target=drain_channel, args=(stdout.channel,), daemon=True)
-            drain.start()
-            try:
-                stream_upload(stdin, path, self.progress)
-            finally:
+            with cancel_resource(client.close):
+                stdin, stdout, stderr = client.exec_command(command, timeout=None)
+                forwarder = StderrForwarder(self.stats, self.progress)
+                # stdin stays open here: it carries the upload until stream_upload ends.
+                thread = threading.Thread(
+                    target=pump_stderr,
+                    args=(stderr.channel.recv_stderr, forwarder), daemon=True)
+                thread.start()
+                # Discard stdout as well, in case the remote writes while we upload.
+                drain = threading.Thread(
+                    target=drain_channel, args=(stdout.channel,), daemon=True)
+                drain.start()
                 try:
-                    stdin.close()
-                except OSError:
-                    pass
-                thread.join(timeout=5)
-                drain.join(timeout=5)
-                forwarder.flush()
-            rc = stdout.channel.recv_exit_status()
-            if rc != 0 and self.verbose:
-                warn("remote command failed; see the output above")
-            return rc
+                    stream_upload(stdin, path, self.progress, self.stats)
+                finally:
+                    try:
+                        stdin.close()
+                    except OSError:
+                        pass
+                    thread.join(timeout=5)
+                    drain.join(timeout=5)
+                    forwarder.flush()
+                rc = stdout.channel.recv_exit_status()
+                if rc != 0 and self.verbose:
+                    warn("remote command failed; see the output above")
+                return rc
         finally:
             client.close()
 

@@ -9,15 +9,18 @@ from __future__ import annotations
 
 import json
 import os
+import re
 import shlex
+import tempfile
+import time
 from contextlib import contextmanager
 from contextvars import ContextVar
-from dataclasses import dataclass
+from dataclasses import dataclass, field
 from datetime import datetime
 from pathlib import Path
 from typing import Iterable
 
-from relay_common import format_size
+from relay_common import Cancelled, format_size
 
 MAX_ENTRIES = 1000      # trimmed once exceeded, to bound file growth
 KEEP_ENTRIES = 500
@@ -31,14 +34,23 @@ class TransferMetrics:
     returned_bytes: int = 0
     upstream_ns: int | None = 0
     returned_ns: int | None = 0
+    uploaded_bytes: int = 0
+    uploaded_ns: int | None = 0
+    status: str = field(default="", compare=False)
+    elapsed_ns: int = field(default=0, compare=False)
+    host: str = field(default="", compare=False)
+    retries: int = field(default=0, compare=False)
 
 
 @dataclass
 class HistoryRun:
     args: tuple[str, ...]
-    metrics: TransferMetrics | None = None
+    metrics: TransferMetrics = field(default_factory=TransferMetrics)
+    started_ns: int = field(default_factory=time.monotonic_ns)
+    repository: str = ""
 
     def save(self) -> None:
+        self.metrics.elapsed_ns = time.monotonic_ns() - self.started_ns
         record(self.args, metrics=self.metrics)
 
 
@@ -56,10 +68,18 @@ def resume(run: HistoryRun | None):
     token = _active_run.set(run)
     try:
         yield
+    except (Cancelled, KeyboardInterrupt):
+        set_result("cancelled")
+        raise
+    except Exception:
+        set_result("failed")
+        raise
     finally:
         still_owned = _active_run.get() is run
         _active_run.reset(token)
         if run is not None and still_owned:
+            if not run.metrics.status:
+                run.metrics.status = "success"
             run.save()
 
 
@@ -75,20 +95,47 @@ def take_run() -> HistoryRun | None:
     return run
 
 
+def set_result(status: str) -> None:
+    run = _active_run.get()
+    if run is not None:
+        run.metrics.status = status
+
+
+def retrying() -> None:
+    run = _active_run.get()
+    if run is not None:
+        run.metrics.retries += 1
+
+
+def set_repository(repository: str) -> None:
+    run = _active_run.get()
+    if run is not None:
+        run.repository = redact(repository)
+
+
+def active_repository() -> str:
+    run = _active_run.get()
+    return run.repository if run else ""
+
+
 def add_transfer(upstream: int, returned: int, upstream_ns: int | None,
-                 returned_ns: int | None) -> None:
+                 returned_ns: int | None, *, uploaded: int = 0,
+                 uploaded_ns: int | None = None, host: str = "") -> None:
     run = _active_run.get()
     if run is None:
         return
-    if run.metrics is None:
-        run.metrics = TransferMetrics()
     metrics = run.metrics
     metrics.upstream_bytes += upstream
     metrics.returned_bytes += returned
+    metrics.uploaded_bytes += uploaded
+    if host:
+        metrics.host = host
     if upstream and metrics.upstream_ns is not None:
         metrics.upstream_ns = metrics.upstream_ns + upstream_ns if upstream_ns else None
     if returned and metrics.returned_ns is not None:
         metrics.returned_ns = metrics.returned_ns + returned_ns if returned_ns else None
+    if uploaded and metrics.uploaded_ns is not None:
+        metrics.uploaded_ns = metrics.uploaded_ns + uploaded_ns if uploaded_ns else None
 
 
 def state_directory() -> Path:
@@ -108,9 +155,15 @@ def history_path() -> Path:
     return Path(override).expanduser() if override else state_directory() / "history"
 
 
+def redact(value: str) -> str:
+    """Remove web URL credentials and query strings before writing local state."""
+    value = re.sub(r"(?i)(https?://)[^/\s@]+@", r"\1[redacted]@", value)
+    return re.sub(r"(?i)(https?://[^\s?#]+)\?[^\s#]+", r"\1?[redacted]", value)
+
+
 def format_args(args: Iterable[str]) -> str:
-    """Shell-quote arguments so a recorded command can be re-run as-is."""
-    return " ".join(shlex.quote(str(arg)) for arg in args)
+    """Quote display arguments and redact embedded web credentials."""
+    return " ".join(shlex.quote(redact(str(arg))) for arg in args)
 
 
 def record(args: Iterable[str], path: Path | None = None, *,
@@ -147,16 +200,19 @@ def _trim(target: Path) -> None:
     if len(lines) <= MAX_ENTRIES:
         return
     kept = lines[-KEEP_ENTRIES:]
-    temp = target.with_name(target.name + ".tmp")
+    temp = None
     try:
         # Replace atomically so a concurrent reader never sees a partial trim.
-        temp.write_text("\n".join(kept) + "\n", encoding="utf-8")
+        with tempfile.NamedTemporaryFile(dir=target.parent, mode="w", encoding="utf-8", delete=False) as handle:
+            temp = Path(handle.name)
+            handle.write("\n".join(kept) + "\n")
         temp.replace(target)
     except OSError:
-        try:
-            temp.unlink()
-        except OSError:
-            pass
+        if temp is not None:
+            try:
+                temp.unlink(missing_ok=True)
+            except OSError:
+                pass
 
 
 def entries(path: Path | None = None) -> list[tuple[str, str, TransferMetrics | None]]:
@@ -177,11 +233,13 @@ def entries(path: Path | None = None) -> list[tuple[str, str, TransferMetrics | 
                 continue
             if not isinstance(stamp, str) or not isinstance(command, str):
                 continue
-            if any(type(value) is not int or value < 0
-                   for value in (metrics.upstream_bytes, metrics.returned_bytes)):
+            if any(type(value) is not int or value < 0 for value in (
+                metrics.upstream_bytes, metrics.returned_bytes, metrics.uploaded_bytes,
+                metrics.elapsed_ns, metrics.retries,
+            )):
                 continue
             if any(value is not None and (type(value) is not int or value < 0)
-                   for value in (metrics.upstream_ns, metrics.returned_ns)):
+                   for value in (metrics.upstream_ns, metrics.returned_ns, metrics.uploaded_ns)):
                 continue
             out.append((stamp, command, metrics))
             continue
@@ -207,11 +265,21 @@ def recent(limit: int = DEFAULT_SHOW, path: Path | None = None,
 
 def format_entry(stamp: str, command: str, metrics: TransferMetrics | None) -> str:
     """Render one history row, scaling sizes and average rates independently."""
-    command = command.replace("\r", r"\r").replace("\n", r"\n")
+    command = redact(command).replace("\r", r"\r").replace("\n", r"\n")
     line = f"{stamp}  git-relay {command}"
     if metrics is not None:
+        if metrics.status:
+            line += f" | {metrics.status} in {metrics.elapsed_ns / 1e9:.2f}s"
+        if metrics.host:
+            line += f" | Relay {metrics.host}"
+        if metrics.retries:
+            line += f" | Retries {metrics.retries}"
         fields = (("Downloaded", metrics.upstream_bytes, metrics.upstream_ns),
                   ("Returned", metrics.returned_bytes, metrics.returned_ns))
+        if metrics.uploaded_bytes:
+            fields += (("Uploaded", metrics.uploaded_bytes, metrics.uploaded_ns),)
+        elif metrics.status and not (metrics.upstream_bytes or metrics.returned_bytes):
+            fields = ()
         for label, count, duration in fields:
             speed = f"{format_size(count * 1_000_000_000 / duration)}/s" if duration else "n/a"
             line += f" | {label} {format_size(count)} @ {speed}"

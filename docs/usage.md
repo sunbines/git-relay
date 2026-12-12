@@ -307,7 +307,7 @@ git-relay history --clear    # 清空历史
 
 显示时会自动选择合适的二进制单位，例如 KiB、MiB、GiB。历史记录的平均速度使用对应的每秒单位。
 
-可用 `git-relay traffic --month current` 看本月，或用 `--from` 和 `--to` 指定日期范围。缓存、续传、配置切换和批量 Fetch 的用法及边界见 [设计说明](relay-operations-design.md)。
+可用 `git-relay traffic --month current` 看本月，或用 `--from` 和 `--to` 指定日期范围。`--by-repo` 按仓库拆分，`--csv` 导出原始字节数。Windows 的 **Traffic** 页也可选择日期、查看本月额度及导出 CSV。更多用法见[中转可靠性与运维功能设计](中转可靠性与运维功能设计.md)和[中转缓存、续传与批量操作设计](relay-operations-design.md)。
 
 - **Downloaded** 统计中转主机从上游 Git 仓库收到的 pack 字节，适用于中转克隆、拉取更新和子模块下载。
 - **Returned** 统计本机通过 SSH 从中转主机收到的压缩归档和 bundle 字节。

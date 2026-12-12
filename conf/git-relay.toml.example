@@ -17,6 +17,7 @@ port = 22
 # remote_git = "git"        # 远端 git 可执行文件路径
 # cache = false             # 完整克隆复用远端镜像
 # resume = false            # 保存归档以便断点续传
+# lfs = false               # 在中转机获取选定提交的 Git LFS 对象
 # resume_max_bytes = 5368709120  # 远端续传归档保留上限（默认 5 GiB）
 download_dir = "/root"        # 默认下载目录：未指定 DEST 时克隆到 <download_dir>/<仓库名>
 

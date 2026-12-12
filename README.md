@@ -44,6 +44,7 @@ git-relay clone --depth 1 https://github.com/sunbines/git-relay.git demo
 - [Windows 界面、命令与配置](docs/usage.md)
 - [工作原理](docs/architecture.md)
 - [中转缓存、续传与批量操作设计](docs/relay-operations-design.md)
+- [中转可靠性与运维功能设计](docs/中转可靠性与运维功能设计.md)
 - [Windows 构建与打包](docs/build.md)
 - [故障排查](docs/troubleshooting.md)
 

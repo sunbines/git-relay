@@ -43,6 +43,17 @@ class HistoryTests(TempCase):
             raise RuntimeError("transfer interrupted")
         self.assertEqual(history.recent(1)[0][2].returned_bytes, 5)
 
+    def test_redacts_web_credentials_and_records_transfer_outcome(self):
+        with history.track(["clone", "https://user:secret@example.org/app?token=hidden"]):
+            history.retrying()
+            history.add_transfer(0, 0, None, None, uploaded=1024, uploaded_ns=100, host="relay")
+        log = history.history_path().read_text()
+        self.assertNotIn("secret", log)
+        self.assertNotIn("hidden", log)
+        _, _, metrics = history.recent(1)[0]
+        self.assertEqual((metrics.status, metrics.host, metrics.retries, metrics.uploaded_bytes),
+                         ("success", "relay", 1, 1024))
+
     def test_limit_trim_and_clear_count_commands(self):
         with patch.object(history, "MAX_ENTRIES", 5), patch.object(history, "KEEP_ENTRIES", 3):
             for value in range(6):

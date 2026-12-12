@@ -45,6 +45,8 @@ from relay_ops import (
     fetch_all,
     fetch_remote,
     fetch_submodules,
+    list_branches,
+    manage_cache,
     pull_remote,
     push_remote,
 )
@@ -117,6 +119,7 @@ def build_parser(command: str = "") -> argparse.ArgumentParser:
 
     p_check = sub.add_parser(
         "check", help="check local/remote dependencies and SSH connectivity")
+    p_check.add_argument("--repo", help="test read access to this upstream Git URL")
     p_check.set_defaults(func="check")
 
     p_config = sub.add_parser(
@@ -144,6 +147,14 @@ def build_parser(command: str = "") -> argparse.ArgumentParser:
     traffic.add_argument("--month", help="YYYY-MM, current, or previous")
     traffic.add_argument("--from", dest="start", help="inclusive start date (YYYY-MM-DD)")
     traffic.add_argument("--to", dest="end", help="inclusive end date (YYYY-MM-DD)")
+    traffic.add_argument("--by-repo", action="store_true", help="group by relay and repository")
+    traffic.add_argument("--csv", action="store_true", help="write raw byte counts as CSV")
+    branches = sub.add_parser("branches", help="list an upstream repository's branches through the relay")
+    branches.add_argument("url", help="upstream Git URL")
+    cache = sub.add_parser("cache", help="list or prune the relay's cache")
+    cache.add_argument("action", choices=("list", "prune"))
+    cache.add_argument("--older-than", type=int, default=30, metavar="DAYS", help="minimum age for pruning")
+    cache.add_argument("--dry-run", action="store_true", help="preview pruning without removing entries")
     sub.add_parser("profiles", help="list saved relay profiles")
     batch = sub.add_parser("fetch-all", help="fetch every repository in git.repositories")
     batch.add_argument("--dry-run", action="store_true", help="preview each fetch")
@@ -158,8 +169,15 @@ def build_parser(command: str = "") -> argparse.ArgumentParser:
     p_clone.add_argument("--recurse-submodules", action="store_true",
                          help="also fetch submodules")
     p_clone.add_argument("--jobs", type=int, help="submodule concurrency")
-    p_clone.add_argument("--force", action="store_true",
+    replace_dest = p_clone.add_mutually_exclusive_group()
+    replace_dest.add_argument("--force", action="store_true",
                          help="delete the existing destination directory before cloning")
+    replace_dest.add_argument("--safe-replace", action="store_true",
+                              help="replace an existing destination after checkout succeeds")
+    p_clone.add_argument("--lfs", action=argparse.BooleanOptionalAction, default=None,
+                         help="fetch Git LFS objects on the relay")
+    p_clone.add_argument("--sparse", metavar="DIR", action="append", help="check out this directory (repeatable)")
+    p_clone.add_argument("--select-branch", action="store_true", help="list upstream branches before choosing")
     p_clone.add_argument("--cache", action=argparse.BooleanOptionalAction, default=None,
                          help="reuse the relay mirror for full-history clones without submodules")
     p_clone.add_argument("--resume", action=argparse.BooleanOptionalAction, default=None,
@@ -190,7 +208,8 @@ def build_parser(command: str = "") -> argparse.ArgumentParser:
             help="existing local repository (default: git.repo_dir or the "
                  "current directory; explicit relative names can use clone.download_dir)")
         p_sync.add_argument(
-            "--branch", help="branch to pull/push (default: current branch)")
+            "--branch", help="fetch only this branch" if action == "fetch"
+            else "branch to pull/push (default: current branch)")
         p_sync.add_argument(
             "--remote", help="git remote name (default: git.remote, "
                              "usually origin)")
@@ -264,14 +283,19 @@ def main(argv: list[str] | None = None) -> int:
     if args.command == "traffic":
         try:
             bounds = relay_traffic.period(args.month, args.start, args.end)
-            print(relay_traffic.report(bounds), flush=True)
+            if args.csv:
+                print(relay_traffic.export_csv(bounds, by_repo=args.by_repo), end="", flush=True)
+            else:
+                print(relay_traffic.report(bounds, by_repo=args.by_repo), flush=True)
         except (OSError, ValueError) as exc:
             print(f"[git-relay] error: {exc}", file=sys.stderr, flush=True)
             return 1
         return 0
 
     with relay_history.track(argv if argv is not None else sys.argv[1:]):
-        return _run_configured_command(args)
+        rc = _run_configured_command(args)
+        relay_history.set_result({0: "success", 130: "cancelled"}.get(rc, "failed"))
+        return rc
 
 
 def _run_configured_command(args: argparse.Namespace) -> int:
@@ -287,15 +311,28 @@ def _run_configured_command(args: argparse.Namespace) -> int:
         remote, options, git = load_config(config_path)
         if args.ssh_backend:
             remote.backend = args.ssh_backend
+        if args.command == "branches":
+            for branch in list_branches(remote, args.url, args.verbose, options.remote_git):
+                print(branch)
+            return 0
+        if args.command == "cache":
+            print(manage_cache(remote, args.verbose, git.cache_dir, args.action, args.older_than, args.dry_run))
+            return 0
         if args.command == "clone":
             # CLI flags override the config file only when explicitly given.
             if args.depth is not None:
                 options.depth = args.depth
             if args.branch:
                 options.branch = args.branch
-            else:
+            elif not args.dry_run:
+                if args.select_branch:
+                    for branch in list_branches(remote, args.url, args.verbose, options.remote_git):
+                        print(branch)
                 # No --branch: allow an interactive choice before using the default.
                 options.branch = prompt_branch(options.branch)
+            if args.lfs is not None:
+                options.lfs = args.lfs
+            options.sparse = tuple(args.sparse or options.sparse)
             if args.recurse_submodules:
                 options.recurse_submodules = True
             if args.jobs is not None:
@@ -310,7 +347,7 @@ def _run_configured_command(args: argparse.Namespace) -> int:
                 raise RelayError("jobs must be greater than 0")
             dest = resolve_dest(args.url, args.dest, options)
             clone(args.url, dest, remote, options, args.verbose, args.dry_run,
-                  force=args.force, cache_dir=git.cache_dir)
+                  force=args.force, safe_replace=args.safe_replace, cache_dir=git.cache_dir)
             return 0
         if args.command == "fetch-all":
             paths = [config_relative_path(repo, config_path) for repo in git.repositories]
@@ -325,7 +362,8 @@ def _run_configured_command(args: argparse.Namespace) -> int:
                              args.verbose, args.dry_run)
             return 0
         if args.command == "check":
-            return check(remote, args.verbose)
+            return check(remote, args.verbose, options=options, cache_dir=git.cache_dir,
+                         repo_url=args.repo or "")
         if args.command == "config":
             print(render_config(remote, options, git), end="")
             return 0

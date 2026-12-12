@@ -11,13 +11,16 @@ import sys
 import tempfile
 from pathlib import Path
 
+import relay_history
 from toml_parse import toml_backend
 
 from relay_common import (
     CloneOptions,
+    Cancelled,
     GitOptions,
     RelayError,
     Remote,
+    check_cancelled,
     dir_size,
     extract_archive,
     format_size,
@@ -25,6 +28,7 @@ from relay_common import (
     log,
     log_remote_stats,
     prepare_stage,
+    publish_clone,
     resolve_local_repo,
     run_local,
     run_local_stream,
@@ -92,6 +96,8 @@ def transfer_with_retry(runner: Runner, command: str, path: Path,
     meanings. Resumable clones use a separate archive protocol and offset.
     """
     for attempt in range(1, TRANSFER_ATTEMPTS + 1):
+        if attempt > 1:
+            relay_history.retrying()
         last = attempt == TRANSFER_ATTEMPTS
         try:
             rc = runner.download(command, path)
@@ -121,6 +127,8 @@ def remote_clone_command(url: str, options: CloneOptions, cache_dir: str = "") -
     preserve their depth and submodule URL semantics.
     """
     args = [options.remote_git, "clone"]
+    if options.recurse_submodules and (options.lfs or options.sparse):
+        raise RelayError("--lfs and --sparse cannot be combined with --recurse-submodules")
     if options.jobs > 0:
         args += ["-c", f"submodule.fetchJobs={options.jobs}"]
     args += ["--progress"]
@@ -181,10 +189,25 @@ def remote_clone_command(url: str, options: CloneOptions, cache_dir: str = "") -
             'fi',
             f'{clone} >&2',
             f'{git} -C "$tmp/repo" remote set-url origin "$url"',
+            'touch "$source"',
             'exec 7>&-',
         ]
     else:
         lines.append(f"relay_download {clone} >&2")
+    if options.lfs:
+        git = shlex.quote(options.remote_git)
+        lines += [
+            'export GIT_LFS_SKIP_SMUDGE=1',
+            f'{git} lfs version >&2',
+            'lfs_start=$(date +%s%N)',
+            f'{git} -C "$tmp/repo" -c core.hooksPath=/dev/null lfs fetch --include="" --exclude="" origin HEAD >&2',
+            'lfs_end=$(date +%s%N)',
+            'lfs_bytes=0',
+            'if [ -d "$tmp/repo/.git/lfs/objects" ]; then',
+            '  lfs_bytes=$(find "$tmp/repo/.git/lfs/objects" -type f -printf \'%s\\n\' | awk \'{ total += $1 } END { printf "%.0f", total }\')',
+            'fi',
+            "printf '\\n@@git-relay@@ upstream_bytes=%s upstream_ns=%s\\n' \"$lfs_bytes\" \"$((lfs_end - lfs_start))\" >&2",
+        ]
     lines += [
         'end=$(date +%s)',
         'repo_bytes=$(du -sb "$tmp/repo" 2>/dev/null | cut -f1 || true)',
@@ -238,7 +261,7 @@ def remote_submodule_command(url: str, commit: str,
     return "\n".join(lines)
 
 
-def mirror_prelude(url: str, git: GitOptions) -> list[str]:
+def mirror_prelude(url: str, git: GitOptions, branch: str = "") -> list[str]:
     """Emit shell lines that prepare a shared bare mirror cache for the URL."""
     lines = [
         "set -eu",
@@ -250,35 +273,49 @@ def mirror_prelude(url: str, git: GitOptions) -> list[str]:
         lines.append(f"cache={shlex.quote(git.cache_dir)}")
     else:
         lines.append('cache="${GIT_RELAY_CACHE_DIR:-$HOME/.cache/git-relay}"')
+    clone_flags = f" --single-branch --branch {shlex.quote(branch)}" if branch else ""
     lines += [
+        'umask 077',
         'mkdir -p "$cache"',
         f"url={shlex.quote(url)}",
         # Hash the URL into a filesystem-safe, collision-resistant mirror name.
         "key=$(printf '%s' \"$url\" | git hash-object --stdin)",
         'dir="$cache/$key.git"',
+        'exec 7>"$cache/$key.lock"',
+        'flock 7',
         'if [ ! -d "$dir" ]; then',
-        '  relay_download git clone --bare -- "$url" "$dir" >&2',
+        '  seed=$(mktemp -d "$cache/.sync.XXXXXX")',
+        "  trap 'rm -rf \"$seed\"' EXIT",
+        f'  relay_download git clone --bare{clone_flags} -- "$url" "$seed" >&2',
+        '  mv "$seed" "$dir"',
+        '  trap - EXIT',
         "fi",
+        'touch "$dir"',
     ]
     return lines
 
 
-def remote_fetch_command(url: str, git: GitOptions,
-                         prereqs: list[str]) -> str:
+def remote_fetch_command(url: str, git: GitOptions, prereqs: list[str], branch: str = "") -> str:
     """Build the remote script that returns an incremental bundle."""
-    lines = mirror_prelude(url, git)
-    lines += [
-        'relay_download git -C "$dir" fetch --prune origin '
-        "'+refs/heads/*:refs/heads/*' '+refs/tags/*:refs/tags/*' >&2",
-        'args=""',
-    ]
+    lines = mirror_prelude(url, git, branch)
+    if branch:
+        ref = f"refs/heads/{branch}"
+        lines.append('relay_download git -C "$dir" fetch --no-tags origin '
+                     f'{shlex.quote(f"+{ref}:{ref}")} >&2')
+        bundle_refs = shlex.quote(ref)
+    else:
+        lines.append('relay_download git -C "$dir" fetch --prune origin '
+                     "'+refs/heads/*:refs/heads/*' '+refs/tags/*:refs/tags/*' >&2")
+        bundle_refs = "--branches --tags"
+    lines.append('args=""')
     if prereqs:
         # Negative prerequisites exclude objects the client already has, which
         # keeps the transferred bundle small.
         shas = " ".join(shlex.quote(s) for s in prereqs)
+        eligible = f' && git -C "$dir" merge-base --is-ancestor "$s" {bundle_refs}' if branch else ""
         lines += [
             f"for s in {shas}; do",
-            '  if git -C "$dir" cat-file -e "$s^{commit}" 2>/dev/null; then',
+            f'  if git -C "$dir" cat-file -e "$s^{{commit}}" 2>/dev/null{eligible}; then',
             '    args="$args ^$s"',
             "  fi",
             "done",
@@ -288,7 +325,7 @@ def remote_fetch_command(url: str, git: GitOptions,
         'err=$(mktemp /tmp/git-relay-fetch.XXXXXX)',
         "trap 'rm -f \"$bundle\" \"$err\"' EXIT",
         'if ! git -C "$dir" bundle create "$bundle" '
-        '--branches --tags $args 2>"$err"; then',
+        f'{bundle_refs} $args 2>"$err"; then',
         # Exit code 3 is the agreed "nothing new" signal, mapped to up-to-date.
         "  if grep -qi 'empty bundle' \"$err\"; then exit 3; fi",
         '  cat "$err" >&2',
@@ -320,7 +357,7 @@ def remote_push_command(url: str, git: GitOptions, branch: str) -> str:
 
 
 def clone(url: str, dest: Path, remote: Remote, options: CloneOptions,
-          verbose: bool, dry_run: bool, *, force: bool = False,
+          verbose: bool, dry_run: bool, *, force: bool = False, safe_replace: bool = False,
           working_dir: Path | None = None, cache_dir: str = "") -> None:
     """Transfer, validate and check out a repository before publishing it locally.
 
@@ -331,6 +368,8 @@ def clone(url: str, dest: Path, remote: Remote, options: CloneOptions,
     """
     if shutil.which("git") is None:
         raise RelayError("local git not found; please install Git")
+    if force and safe_replace:
+        raise RelayError("choose either --force or --safe-replace")
     command = remote_clone_command(url, options, cache_dir)
     if dry_run:
         # Dry run only renders the remote script; nothing is contacted.
@@ -339,13 +378,18 @@ def clone(url: str, dest: Path, remote: Remote, options: CloneOptions,
         print(f"Local destination: {dest.resolve()}")
         if force:
             print("An existing destination directory would be removed before cloning.")
+        if safe_replace:
+            print("An existing destination directory would be replaced after checkout succeeds.")
         if options.resume:
             print("The remote archive would be retained for resumable transfer.")
         return
+    if options.lfs:
+        run_local(["git", "lfs", "version"])
+    relay_history.set_repository(url)
     validate_remote(remote)
     runner = make_runner(remote, verbose)
     try:
-        stage = prepare_stage(dest, force=force, working_dir=working_dir)
+        stage = prepare_stage(dest, force=force, safe_replace=safe_replace, working_dir=working_dir)
         try:
             if options.cache and (options.depth or options.recurse_submodules):
                 log("using a fresh upstream clone for shallow clones and submodules")
@@ -382,13 +426,13 @@ def clone(url: str, dest: Path, remote: Remote, options: CloneOptions,
                 local_checkout(repo, options)
                 # Rename the finished tree into place so a failure never leaves
                 # a half-populated destination behind.
-                os.replace(repo, dest)
+                publish_clone(repo, dest, safe_replace=safe_replace, working_dir=working_dir)
                 shutil.rmtree(stage, ignore_errors=True)
             else:
                 local_checkout(stage, options)
-                os.replace(stage, dest)
+                publish_clone(stage, dest, safe_replace=safe_replace, working_dir=working_dir)
             log(f"local repository size: {format_size(dir_size(dest))}")
-        except Exception:
+        except BaseException:
             shutil.rmtree(stage, ignore_errors=True)
             raise
     finally:
@@ -434,6 +478,7 @@ def fetch_submodules(dest: Path, remote: Remote, options: CloneOptions,
     commit = run_local(
         ["git", "-C", str(repo), "rev-parse", "HEAD"]).stdout.strip()
     command = remote_submodule_command(url, commit, options)
+    relay_history.set_repository(url)
     if dry_run:
         print("Remote command:")
         print(command)
@@ -523,10 +568,14 @@ def validate_branch(branch: str) -> None:
     run_local(["git", "check-ref-format", "--branch", branch])
 
 
-def tracking_prereqs(repo: Path, name: str) -> list[str]:
+def tracking_prereqs(repo: Path, name: str, branch: str = "") -> list[str]:
     """Collect local SHAs that the remote can use as bundle prerequisites."""
     # SHAs already known locally keep the relayed bundle small. Refs that no
     # longer exist on the remote mirror are filtered out by the remote script.
+    if branch:
+        tip = run_local(["git", "-C", str(repo), "show-ref", "--verify", "--hash",
+                         f"refs/remotes/{name}/{branch}"], check=False)
+        return [tip.stdout.strip()] if tip.returncode == 0 else []
     result = run_local(["git", "-C", str(repo), "for-each-ref",
                         "--format=%(objectname)",
                         f"refs/remotes/{name}", "refs/tags"], check=False)
@@ -541,10 +590,18 @@ def tracking_prereqs(repo: Path, name: str) -> list[str]:
 
 
 def relay_fetch(repo: Path, remote: Remote, git: GitOptions, name: str,
-                verbose: bool, dry_run: bool) -> bool:
+                verbose: bool, dry_run: bool, branch: str = "") -> bool:
     """Fetch through the relay and report whether any refs were updated."""
     url = remote_url(repo, name)
-    command = remote_fetch_command(url, git, tracking_prereqs(repo, name))
+    relay_history.set_repository(url)
+    refs = [f"+refs/heads/*:refs/remotes/{name}/*", "+refs/tags/*:refs/tags/*"]
+    if branch:
+        validate_branch(branch)
+        refs = [f"+refs/heads/{branch}:refs/remotes/{name}/{branch}"]
+    # For a selected branch only exclude its prior tracking tip. Other local
+    # refs could already contain the objects without representing this branch.
+    prereqs = tracking_prereqs(repo, name, branch) if branch else tracking_prereqs(repo, name)
+    command = remote_fetch_command(url, git, prereqs, branch)
     if dry_run:
         print("Remote command:")
         print(command)
@@ -576,9 +633,7 @@ def relay_fetch(repo: Path, remote: Remote, git: GitOptions, name: str,
             log("applying fetched objects")
             # "+" forces the update so rewritten upstream history is mirrored
             # instead of failing with a non-fast-forward error.
-            run_local(["git", "-C", str(repo), "fetch", str(bundle),
-                       f"+refs/heads/*:refs/remotes/{name}/*",
-                       "+refs/tags/*:refs/tags/*"])
+            run_local(["git", "-C", str(repo), "fetch", "--no-tags", str(bundle), *refs])
     finally:
         runner.close()
     return True
@@ -598,6 +653,10 @@ def fetch_remote(dest: Path, remote: Remote, options: CloneOptions,
     # over SSH and keeps the credential on the relay host.
     if mode == "direct":
         cmd = ["git", "-C", str(repo), "fetch", name]
+        if branch:
+            validate_branch(branch)
+            cmd = ["git", "-C", str(repo), "fetch", "--no-tags", name,
+                   f"+refs/heads/{branch}:refs/remotes/{name}/{branch}"]
         if dry_run:
             print("Local command:")
             print(" ".join(shlex.quote(c) for c in cmd))
@@ -607,7 +666,7 @@ def fetch_remote(dest: Path, remote: Remote, options: CloneOptions,
             raise RelayError(f"git fetch failed (exit {rc})")
         log(f"fetched {name} in {repo}")
         return
-    relay_fetch(repo, remote, git, name, verbose, dry_run)
+    relay_fetch(repo, remote, git, name, verbose, dry_run, branch)
     log(f"fetched {name} in {repo}")
 
 
@@ -619,6 +678,7 @@ def fetch_all(paths: list[Path], remote: Remote, options: CloneOptions,
     seen: set[Path] = set()
     failures = 0
     for path in paths:
+        check_cancelled()
         try:
             repo = resolve_local_repo(path, options)
             if repo in seen:
@@ -626,6 +686,8 @@ def fetch_all(paths: list[Path], remote: Remote, options: CloneOptions,
             seen.add(repo)
             log(f"fetching repository: {repo}")
             fetch_remote(repo, remote, options, git, verbose=verbose, dry_run=dry_run)
+        except Cancelled:
+            raise
         except (RelayError, OSError) as exc:
             failures += 1
             warn(f"{path}: {exc}")
@@ -715,6 +777,7 @@ def push_remote(dest: Path, remote: Remote, options: CloneOptions,
         log(f"pushed {branch} to {name} in {repo}")
         return
     url = remote_url(repo, name)
+    relay_history.set_repository(url)
     base = f"refs/remotes/{name}/{branch}"
     # Excluding the last known remote-tracking tip keeps the bundle small;
     # git then refuses to create an empty bundle when nothing changed.
@@ -763,7 +826,90 @@ def push_remote(dest: Path, remote: Remote, options: CloneOptions,
     log(f"pushed {branch} to {name} in {repo}")
 
 
-def check(remote: Remote, verbose: bool) -> int:
+def list_branches(remote: Remote, url: str, verbose: bool, remote_git: str = "git") -> list[str]:
+    """Query the upstream branch names using the relay's own credentials."""
+    validate_remote(remote)
+    runner = make_runner(remote, verbose)
+    try:
+        rc, out, err = runner.run_capture(
+            f"GIT_TERMINAL_PROMPT=0 {shlex.quote(remote_git)} ls-remote --heads -- {shlex.quote(url)}")
+        if rc:
+            raise RelayError(f"could not list branches (exit {rc}): {relay_history.redact(err.strip())[-2000:]}")
+        prefix = "refs/heads/"
+        return sorted(line.split("\t", 1)[1][len(prefix):] for line in out.splitlines()
+                      if "\t" + prefix in line)
+    finally:
+        runner.close()
+
+
+def manage_cache(remote: Remote, verbose: bool, cache_dir: str, action: str,
+                 older_than: int = 30, dry_run: bool = False) -> str:
+    """Inspect or prune aged relay-owned cache entries under the writer locks."""
+    if older_than < 1:
+        raise RelayError("cache age must be at least one day")
+    root = shlex.quote(cache_dir) if cache_dir else '"${GIT_RELAY_CACHE_DIR:-$HOME/.cache/git-relay}"'
+    command = f'''set -eu
+root={root}
+action={shlex.quote(action)}
+age={older_than * 1440}
+archive_age={max(older_than, 2) * 1440}
+dry_run={int(dry_run)}
+inspect() {{
+    item=$1 kind=$2 minutes=$3
+    if [ "$action" = list ]; then
+        size=$(du -sb -- "$item" | cut -f1)
+        changed=$(date -r "$item" '+%Y-%m-%d %H:%M')
+        printf '%s\t%s B\t%s\t%s\n' "$kind" "$size" "$changed" "$(basename -- "$item")"
+    elif [ -n "$(find "$item" -maxdepth 0 -mmin +"$minutes" -print)" ]; then
+        size=$(du -sb -- "$item" | cut -f1)
+        if [ "$dry_run" = 1 ]; then
+            printf 'Would remove\t%s\t%s\t%s\n' "$kind" "$size" "$(basename -- "$item")"
+        else
+            if [ "$kind" = archive ]; then
+                rm -f -- "$item" "$item.sha256"
+            else
+                rm -rf -- "$item"
+            fi
+            printf 'Removed\t%s\t%s\t%s\n' "$kind" "$size" "$(basename -- "$item")"
+        fi
+    fi
+}}
+for base in "$root" "$root/clone-mirrors"; do
+    for item in "$base"/*.git; do
+        [ -d "$item" ] && [ ! -L "$item" ] || continue
+        key=$(basename -- "$item" .git)
+        printf '%s\n' "$key" | grep -Eq '^([a-f0-9]{{40}}|[a-f0-9]{{64}})$' || continue
+        (
+            flock -n 7 || exit 0
+            [ -d "$item" ] && [ ! -L "$item" ] || exit 0
+            inspect "$item" mirror "$age"
+        ) 7>"$base/$key.lock"
+    done
+done
+if [ -d "$root/transfers" ]; then
+    (
+        flock -n 7 || exit 0
+        for item in "$root/transfers"/job-*.tar.gz; do
+            [ -f "$item" ] && [ ! -L "$item" ] || continue
+        basename -- "$item" | grep -Eq '^job-[a-f0-9]{{32}}[.]tar[.]gz$' || continue
+            inspect "$item" archive "$archive_age"
+        done
+    ) 7>"$root/transfers/.lock"
+fi
+'''
+    validate_remote(remote)
+    runner = make_runner(remote, verbose)
+    try:
+        rc, out, err = runner.run_capture(command)
+        if rc:
+            raise RelayError(f"remote cache operation failed (exit {rc}): {err.strip()[-2000:]}")
+        return out.rstrip() or "No matching relay cache entries."
+    finally:
+        runner.close()
+
+
+def check(remote: Remote, verbose: bool, *, options: CloneOptions | None = None,
+          cache_dir: str = "", repo_url: str = "") -> int:
     """Run local and remote dependency checks; return a process exit code."""
     validate_remote(remote)
     ok = True
@@ -796,21 +942,35 @@ def check(remote: Remote, verbose: bool) -> int:
         return 1
     if backend == "paramiko" and not has_paramiko:
         return 1
+    options = options or CloneOptions()
+    if options.lfs and (not local_git or run_local(["git", "lfs", "version"], check=False).returncode):
+        warn("local Git LFS is unavailable")
+        ok = False
     runner = make_runner(remote, verbose)
     try:
         # One probe checks every remote tool the transfer scripts rely on; with
         # "set -e" the first missing command fails the whole check.
-        rc, out, err = runner.run_capture(
-            "set -e; git --version; tar --version | head -n 1; "
-            "command -v mktemp >/dev/null; command -v gzip >/dev/null; "
-            "command -v du >/dev/null; command -v cut >/dev/null; "
-            "command -v date >/dev/null; command -v cat >/dev/null; "
-            "command -v head >/dev/null")
+        git = shlex.quote(options.remote_git)
+        tools = ["mktemp", "gzip", "du", "cut", "date", "cat", "head", "df", "flock", "awk"]
+        if options.resume:
+            tools.extend(("sha256sum", "tail", "stat", "find", "touch"))
+        lines = ["set -e", f"{git} --version", "tar --version | head -n 1"]
+        for tool in tools:
+            lines.append(f'command -v {tool} >/dev/null || {{ echo "missing remote tool: {tool}" >&2; exit 1; }}')
+        root = shlex.quote(cache_dir) if cache_dir else '"${GIT_RELAY_CACHE_DIR:-$HOME/.cache/git-relay}"'
+        lines += [f"cache={root}", 'while [ ! -d "$cache" ]; do cache=$(dirname -- "$cache"); done',
+                  'df -h -- /tmp "$cache"']
+        if options.lfs:
+            lines.append(f"{git} lfs version")
+        if repo_url:
+            lines.extend((f"GIT_TERMINAL_PROMPT=0 {git} ls-remote -- {shlex.quote(repo_url)} >/dev/null",
+                          'echo "upstream repository is readable"'))
+        rc, out, err = runner.run_capture("\n".join(lines))
     finally:
         runner.close()
     if rc != 0:
         warn("remote check failed:")
-        sys.stderr.write((err or out)[-2000:])
+        sys.stderr.write(relay_history.redact(err or out)[-2000:])
         return 1
     for line in out.splitlines():
         log(f"remote: {line}")

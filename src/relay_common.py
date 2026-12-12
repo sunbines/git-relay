@@ -17,6 +17,8 @@ import tempfile
 import threading
 import time
 from dataclasses import dataclass
+from contextlib import contextmanager
+from contextvars import ContextVar
 from datetime import datetime, timezone
 from pathlib import Path, PurePosixPath
 
@@ -101,6 +103,47 @@ def version_report() -> str:
 class RelayError(RuntimeError):
     """Fatal, user-facing error reported without a traceback."""
     pass
+
+
+class Cancelled(RelayError):
+    """The user requested that the current operation stop."""
+
+
+CANCEL_EVENT: ContextVar[threading.Event | None] = ContextVar("cancel_event", default=None)
+
+
+def check_cancelled() -> None:
+    event = CANCEL_EVENT.get()
+    if event is not None and event.is_set():
+        raise Cancelled("operation cancelled")
+
+
+@contextmanager
+def cancel_resource(close):
+    """Unblock an active process or SSH connection when the GUI cancels it."""
+    done = threading.Event()
+    event = CANCEL_EVENT.get()
+    if event is not None and event.is_set():
+        try:
+            close()
+        except OSError:
+            pass
+        check_cancelled()
+    if event is not None:
+        def watch():
+            while not done.wait(0.1):
+                if event.is_set():
+                    try:
+                        close()
+                    except OSError:
+                        pass
+                    return
+        threading.Thread(target=watch, daemon=True).start()
+    try:
+        yield
+    finally:
+        done.set()
+        check_cancelled()
 
 
 _active_reporter: "ProgressReporter | None" = None
@@ -254,6 +297,8 @@ class RemoteStats:
     returned_ns: int | None = 0
     archive_bytes: int = 0
     archive_sha256: str = ""
+    uploaded_bytes: int = 0
+    uploaded_ns: int | None = None
 
 
 class TokenBucket:
@@ -409,6 +454,8 @@ class CloneOptions:
     cache: bool = False
     resume: bool = False
     resume_max_bytes: int = 5 * 1024 ** 3
+    lfs: bool = False
+    sparse: tuple[str, ...] = ()
 
 
 @dataclass
@@ -517,6 +564,7 @@ def load_config(path: Path) -> tuple[Remote, CloneOptions, GitOptions]:
         resume=c.get("resume") is True,
         resume_max_bytes=_as_int(c.get("resume_max_bytes", CloneOptions.resume_max_bytes),
                                  "clone.resume_max_bytes"),
+        lfs=c.get("lfs") is True,
     )
     if remote.backend not in {"auto", "openssh", "paramiko"}:
         raise RelayError(
@@ -592,6 +640,7 @@ def render_config(remote: Remote, options: CloneOptions,
         f"cache = {str(options.cache).lower()}",
         f"resume = {str(options.resume).lower()}",
         f"resume_max_bytes = {options.resume_max_bytes}",
+        f"lfs = {str(options.lfs).lower()}",
         "",
         "[git]",
         f"mode = {_toml_string(git.mode)}",
@@ -618,14 +667,19 @@ def no_window_kwargs() -> dict:
 
 
 def run_local(cmd: list[str], cwd: Path | None = None,
-              check: bool = True) -> subprocess.CompletedProcess:
+              check: bool = True, *, skip_lfs: bool = False) -> subprocess.CompletedProcess:
     """Run a local command with captured output and no interactive prompts."""
     env = os.environ.copy()
     # Without this, git would block waiting for credentials on a TTY-less run.
     env["GIT_TERMINAL_PROMPT"] = "0"
-    proc = subprocess.run(cmd, cwd=cwd, capture_output=True, text=True,
+    if skip_lfs:
+        env["GIT_LFS_SKIP_SMUDGE"] = "1"
+    check_cancelled()
+    with subprocess.Popen(cmd, cwd=cwd, stdout=subprocess.PIPE, stderr=subprocess.PIPE, text=True,
                           stdin=subprocess.DEVNULL, env=env,
-                          **no_window_kwargs())
+                          **no_window_kwargs()) as child, cancel_resource(child.terminate):
+        out, err = child.communicate()
+        proc = subprocess.CompletedProcess(cmd, child.returncode, out, err)
     if check and proc.returncode != 0:
         detail = (proc.stderr or proc.stdout).strip()
         raise RelayError(f"local command failed (exit {proc.returncode}): "
@@ -637,9 +691,10 @@ def run_local_stream(cmd: list[str], cwd: Path | None = None) -> int:
     """Run a local command with inherited stdio so its output streams live."""
     env = os.environ.copy()
     env["GIT_TERMINAL_PROMPT"] = "0"
-    proc = subprocess.run(cmd, cwd=cwd, stdin=subprocess.DEVNULL, env=env,
-                          **no_window_kwargs())
-    return proc.returncode
+    check_cancelled()
+    with subprocess.Popen(cmd, cwd=cwd, stdin=subprocess.DEVNULL, env=env,
+                          **no_window_kwargs()) as proc, cancel_resource(proc.terminate):
+        return proc.wait()
 
 
 def resolve_local_repo(dest: Path, options: CloneOptions) -> Path:
@@ -693,9 +748,14 @@ def extract_archive(archive: Path, dest: Path) -> None:
         with tarfile.open(archive, "r:gz") as tf:
             # Validate the whole archive up front so a hostile member aborts
             # the run before anything is written to disk.
-            for member in tf.getmembers():
+            for member in tf:
+                check_cancelled()
                 validate_member(member)
-            tf.extractall(dest)
+            def checked_members():
+                for member in tf.getmembers():
+                    check_cancelled()
+                    yield member
+            tf.extractall(dest, members=checked_members())
     except RelayError:
         raise
     except (OSError, tarfile.TarError) as exc:
@@ -708,7 +768,15 @@ def extract_archive(archive: Path, dest: Path) -> None:
 
 def local_checkout(repo: Path, options: CloneOptions) -> None:
     """Check out the work tree and optionally initialize local submodules."""
-    run_local(["git", "-C", str(repo), "checkout"])
+    git = ["git", "-C", str(repo)]
+    if options.lfs:
+        run_local(git + ["lfs", "install", "--local", "--skip-repo"])
+    if options.sparse:
+        run_local(git + ["sparse-checkout", "set", "--cone", "--", *options.sparse],
+                  skip_lfs=options.lfs)
+    run_local(git + ["checkout"], skip_lfs=options.lfs)
+    if options.lfs:
+        checkout_lfs(repo, git, sparse=bool(options.sparse))
     if not (repo / ".gitmodules").exists():
         return
     status = run_local(["git", "-C", str(repo), "submodule", "status"],
@@ -732,8 +800,34 @@ def local_checkout(repo: Path, options: CloneOptions) -> None:
                  (result.stderr or result.stdout).strip()[-1000:])
 
 
-def _remove_clone_destination(dest: Path, working_dir: Path | None) -> None:
-    """Remove an explicitly selected directory before a force clone."""
+def checkout_lfs(repo: Path, git: list[str], *, sparse: bool) -> None:
+    """Populate LFS content offline without materializing files outside a sparse checkout."""
+    checkout = git + ["lfs", "checkout"]
+    if not sparse:
+        run_local(checkout)
+        return
+    inventory = json.loads(run_local(git + ["lfs", "ls-files", "--json"]).stdout)
+    patterns = []
+    length = 0
+    for item in inventory["files"]:
+        name = item["name"]
+        if not (repo / name).is_file():
+            continue
+        # These arguments follow gitignore syntax. Anchor each path and quote
+        # metacharacters so checkout cannot match an excluded LFS file.
+        pattern = "/" + re.sub(r"([\\*?\[\]#! ])", r"\\\1", name)
+        if length + len(pattern) > 6000 and patterns:
+            run_local(checkout + patterns)
+            patterns = []
+            length = 0
+        patterns.append(pattern)
+        length += len(pattern) + 1
+    if patterns:
+        run_local(checkout + patterns)
+
+
+def _replaceable_destination(dest: Path, working_dir: Path | None) -> Path | None:
+    """Validate a destination before an explicitly requested replacement."""
     try:
         info = dest.lstat()
     except FileNotFoundError:
@@ -743,7 +837,20 @@ def _remove_clone_destination(dest: Path, working_dir: Path | None) -> None:
 
     if (not stat.S_ISDIR(info.st_mode)
             or getattr(info, "st_file_attributes", 0) & stat.FILE_ATTRIBUTE_REPARSE_POINT):
-        raise RelayError(f"force clone requires a directory, not a file or link: {dest}")
+        raise RelayError(f"clone replacement requires a directory, not a file or link: {dest}")
+
+    target = dest.resolve(strict=True)
+    protected = (Path.cwd(), Path.home(), working_dir or Path.cwd())
+    if target == target.parent or any(path.resolve().is_relative_to(target) for path in protected):
+        raise RelayError(f"cannot remove the current directory, home directory or their parents: {dest}")
+    return target
+
+
+def _remove_clone_destination(dest: Path, working_dir: Path | None) -> None:
+    """Remove an explicitly selected directory before a force clone."""
+    target = _replaceable_destination(dest, working_dir)
+    if target is None:
+        return
 
     def retry_readonly(operation, path, error) -> None:
         if (os.name != "nt" or operation not in (os.unlink, os.rmdir)
@@ -756,17 +863,14 @@ def _remove_clone_destination(dest: Path, working_dir: Path | None) -> None:
         operation(path)
 
     try:
-        target = dest.resolve(strict=True)
-        protected = (Path.cwd(), Path.home(), working_dir or Path.cwd())
-        if target == target.parent or any(path.resolve().is_relative_to(target) for path in protected):
-            raise RelayError(f"cannot remove the current directory, home directory or their parents: {dest}")
         log(f"removing existing clone destination: {target}")
         shutil.rmtree(target, onerror=retry_readonly)
     except OSError as exc:
         raise RelayError(f"cannot remove clone destination {dest}: {exc}") from exc
 
 
-def prepare_stage(dest: Path, *, force: bool = False, working_dir: Path | None = None) -> Path:
+def prepare_stage(dest: Path, *, force: bool = False, safe_replace: bool = False,
+                  working_dir: Path | None = None) -> Path:
     """Reserve a staging directory next to the final destination.
 
     Staging beside the destination keeps the final rename on the same file
@@ -776,6 +880,8 @@ def prepare_stage(dest: Path, *, force: bool = False, working_dir: Path | None =
     """
     if force:
         _remove_clone_destination(dest, working_dir)
+    elif safe_replace:
+        _replaceable_destination(dest, working_dir)
     elif dest.exists():
         if dest.is_dir() and (dest / ".git").exists():
             raise RelayError(
@@ -788,6 +894,36 @@ def prepare_stage(dest: Path, *, force: bool = False, working_dir: Path | None =
     dest.parent.mkdir(parents=True, exist_ok=True)
     return Path(tempfile.mkdtemp(prefix=f".{dest.name}.relay-",
                                  dir=dest.parent))
+
+
+def publish_clone(stage: Path, dest: Path, *, safe_replace: bool = False,
+                  working_dir: Path | None = None) -> None:
+    """Publish a finished work tree, restoring the original if renaming fails."""
+    check_cancelled()
+    if not safe_replace or _replaceable_destination(dest, working_dir) is None:
+        os.replace(stage, dest)
+        return
+    container = Path(tempfile.mkdtemp(prefix=f".{dest.name}.backup-", dir=dest.parent))
+    backup = container / dest.name
+    try:
+        os.replace(dest, backup)
+        try:
+            os.replace(stage, dest)
+        except BaseException:
+            try:
+                if dest.exists() or dest.is_symlink():
+                    raise FileExistsError(dest)
+                os.replace(backup, dest)
+            except OSError as exc:
+                raise RelayError(f"could not restore original destination; backup remains at {backup}") from exc
+            raise
+        try:
+            _remove_clone_destination(backup, working_dir)
+        except RelayError as exc:
+            warn(f"new clone is ready; old copy remains at {backup}: {exc}")
+    finally:
+        if not backup.exists():
+            container.rmdir()
 
 
 def default_dest(url: str) -> Path:
