@@ -78,6 +78,7 @@ from git_relay_gui_common import (
     default_config_path,
 )
 from git_relay_gui_options import OptionsMixin
+from win_cpu import windows_cpu_summary
 
 
 SHELL_OUTPUT_BATCH = 128 * 1024
@@ -906,7 +907,7 @@ class RelayGUI(OptionsMixin, DialogMixin):
         "push", "cd", "pwd", "set", "config", "save", "options", "settings",
         "shell", "sh", "exec", "exit", "quit", "about", "git-relay",
         "git_relay",
-    )
+    ) + (("lscpu",) if os.name == "nt" else ())
     # Bash built-ins and the tools a terminal reaches for. Several of them are
     # shell built-ins with no file on PATH (cd, echo, ...), so scanning PATH
     # alone would not find them.
@@ -1145,7 +1146,7 @@ class RelayGUI(OptionsMixin, DialogMixin):
         args = parts[1:]
         # Commands that touch no remote state stay usable while a task runs.
         read_only = {"help", "?", "clear", "cls", "config", "options",
-                     "settings", "exit", "quit", "about", "pwd"}
+                     "settings", "exit", "quit", "about", "pwd", "lscpu"}
         self._reset_stale_state()
         if self.running and cmd not in read_only:
             self._refuse_busy()
@@ -1183,6 +1184,13 @@ class RelayGUI(OptionsMixin, DialogMixin):
                 self._cmd_cd(args)
         elif cmd == "pwd":
             self._append(_windows_to_msys(self.cwd) + "\n")
+        elif cmd == "lscpu" and os.name == "nt" and not args:
+            try:
+                self._append(windows_cpu_summary())
+            except (OSError, RelayError) as exc:
+                self._error(f"lscpu: {exc}")
+        elif cmd == "lscpu" and os.name == "nt" and args in (["-h"], ["--help"]):
+            self._append("Usage: lscpu\nDisplay local Windows CPU topology, caches, NUMA, and processor features.\n")
         elif cmd == "set":
             self._cmd_set(args)
         elif cmd == "config":
@@ -1581,6 +1589,7 @@ class RelayGUI(OptionsMixin, DialogMixin):
             "  fetch | pull | push      sync an existing repository (dest)\n"
             "  cd [path]                change directory (entering a repo syncs dest; cd - works)\n"
             "  pwd                      print the working directory\n"
+            "  lscpu                    show local CPU information on Windows\n"
             "  set <key> [value]        show or change a setting\n"
             "  config                   print the current settings\n"
             "  save                     write the config file (password excluded)\n"

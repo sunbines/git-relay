@@ -28,6 +28,7 @@ python src\git_relay.py gui
 | `fetch` / `pull` / `push` | 同步 `dest` 指向的已有仓库 |
 | `cd [path]` | 切换目录，支持 `~`、`..`、`-` 和 `/f/repo` 写法；进入 Git 仓库时同步 `dest` |
 | `pwd` | 打印当前目录 |
+| `lscpu` | 在 Windows 图形终端中查看本机 CPU 型号、核心和线程、缓存、NUMA、虚拟化及可用指令集 |
 | `set <key> [value]` | 查看或设置配置项 |
 | `config` | 打印当前配置 |
 | `save` | 写入配置文件（不含密码） |

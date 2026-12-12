@@ -1,5 +1,6 @@
 import os
 import queue
+import struct
 import sys
 import unittest
 from types import SimpleNamespace
@@ -10,6 +11,7 @@ from support import TempCase
 import git_relay_gui_launcher as launcher
 import relay_history
 import relay_traffic
+import win_cpu
 from relay_common import CloneOptions, GitOptions, Remote, load_config
 
 try:
@@ -45,6 +47,50 @@ class LauncherTests(TempCase):
 
 @unittest.skipIf(tk is None, "Tkinter is unavailable")
 class GuiHelpersTests(TempCase):
+    def test_windows_lscpu_reports_local_topology(self):
+        def record(kind, fields):
+            return struct.pack("<II", kind, 8 + len(fields)) + fields
+
+        group0 = struct.pack("<QH6x", 0b11, 0)
+        group1 = struct.pack("<QH6x", 0b1, 1)
+        cache = struct.pack("<BBHIi20x", 1, 8, 64, 32 * 1024, 2) + group0
+        data = b"".join((
+            record(0, struct.pack("<22xH", 1) + group0),
+            record(0, struct.pack("<22xH", 1) + group1),
+            record(3, struct.pack("<22xH", 2) + group0 + group1),
+            record(1, struct.pack("<I18xH", 0, 0) + group0),
+            record(6, struct.pack("<I18xH", 1, 1) + group1),
+            record(2, cache), record(2, cache),
+        ))
+        topology = win_cpu._parse_topology(data, pointer_size=8)
+        info = win_cpu._SystemInfo(architecture=9, page_size=4096)
+        report = win_cpu._format_summary(info, {"ProcessorNameString": "Example CPU"}, topology, {21, 40})
+        values = dict(tuple(part.strip() for part in line.split(":", 1)) for line in report.splitlines() if ":" in line)
+        self.assertEqual(values["Architecture"], "x86_64")
+        self.assertEqual(values["CPU(s)"], "3")
+        self.assertEqual(values["On-line CPU(s) list"], "0-1,64")
+        self.assertEqual(values["Core(s)"], "2")
+        self.assertEqual(values["Socket(s)"], "1")
+        self.assertEqual(values["Thread(s) per core"], "1, 2")
+        self.assertEqual(values["Model name"], "Example CPU")
+        self.assertEqual(values["L1d"], "64.0 KiB (2 instances)")
+        self.assertEqual(values["NUMA node0 CPU(s)"], "0-1")
+        self.assertEqual(values["NUMA node1 CPU(s)"], "64")
+        self.assertEqual(values["Flags (Windows)"], "avx2")
+        self.assertEqual(values["Virtualization firmware"], "enabled")
+
+    def test_windows_lscpu_uses_the_builtin_without_using_the_shell(self):
+        terminal = SimpleNamespace(running=False, shell_running=False, _reset_stale_state=Mock(),
+                                   _start_task=Mock(), _append=Mock(), _run_shell=Mock())
+        with patch.object(gui_module.os, "name", "nt"), \
+             patch.object(gui_module, "windows_cpu_summary", return_value="CPU summary\n"):
+            gui_module.RelayGUI._dispatch(terminal, ["lscpu"], "lscpu")
+            terminal._append.assert_called_once_with("CPU summary\n")
+            gui_module.RelayGUI._dispatch(terminal, ["lscpu", "--help"], "lscpu --help")
+        terminal._run_shell.assert_not_called()
+        terminal._start_task.assert_not_called()
+        self.assertIn("Usage: lscpu", terminal._append.call_args.args[0])
+
     def test_monthly_budget_units_round_trip_without_changing_bytes(self):
         self.assertEqual(_budget_bytes("1.5", "GiB"), 1610612736)
         self.assertEqual(_budget_bytes("512", "MiB"), 536870912)

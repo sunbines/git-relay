@@ -46,6 +46,7 @@ py-modules = [
     "relay_ops",
     "relay_ssh",
     "toml_parse",
+    "win_cpu",
 ]
 
 [tool.setuptools.dynamic]
