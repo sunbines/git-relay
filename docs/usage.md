@@ -311,6 +311,8 @@ Time                 Downloaded           Returned             Command
 
 可用 `git-relay traffic --month current` 看本月，或用 `--from` 和 `--to` 指定日期范围。`--by-repo` 按仓库拆分，`--csv` 导出原始字节数。Windows 的 **Traffic** 页也可选择日期、查看本月额度及导出 CSV。更多用法见[中转可靠性与运维功能设计](中转可靠性与运维功能设计.md)和[中转缓存、续传与批量操作设计](relay-operations-design.md)。
 
+设置 **Monthly budget** 时，可以选择 B、KiB、MiB、GiB 或 TiB，再输入数值。保存时换算为 `traffic_budget_bytes`，填 `0` 可关闭额度提醒。
+
 - **Downloaded** 统计中转主机从上游 Git 仓库收到的 pack 字节，适用于中转克隆、拉取更新和子模块下载。
 - **Returned** 统计本机通过 SSH 从中转主机收到的压缩归档和 bundle 字节。
 

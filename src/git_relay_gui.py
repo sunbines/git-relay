@@ -601,7 +601,8 @@ class RelayGUI(OptionsMixin, DialogMixin):
         self.mode_var = tk.StringVar(value="relay")
         self.clone_cache_var = tk.BooleanVar(value=self.options.cache)
         self.clone_resume_var = tk.BooleanVar(value=self.options.resume)
-        self.traffic_budget_var = tk.StringVar(value=str(self.remote.traffic_budget_bytes))
+        self.traffic_budget_var = tk.StringVar(value="0")
+        self.traffic_budget_unit_var = tk.StringVar(value="GiB")
         self.repo_dir_var = tk.StringVar()
         # The one clone setting still editable in the dialog: where a clone
         # without an explicit dest lands (clone.download_dir).

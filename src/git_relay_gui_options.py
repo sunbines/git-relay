@@ -8,9 +8,12 @@ only written to disk when the user saves.
 from __future__ import annotations
 
 import calendar
+import math
 import os
+import re
 from dataclasses import replace
 from datetime import date, timedelta
+from decimal import Decimal
 from pathlib import Path
 
 import tkinter as tk
@@ -49,6 +52,58 @@ from git_relay_gui_common import (
     _read_ui_settings,
     save_config,
 )
+
+
+_BUDGET_UNITS = {unit: 1024 ** power for power, unit in enumerate(("B", "KiB", "MiB", "GiB", "TiB"))}
+
+
+def _budget_fields(budget: int) -> tuple[str, str]:
+    """Use a compact unit only if displaying it preserves every byte."""
+    if budget == 0:
+        return "0", "GiB"
+    for unit, scale in reversed(tuple(_BUDGET_UNITS.items())):
+        if budget < scale:
+            continue
+        thousandths, remainder = divmod(budget * 1000, scale)
+        if remainder == 0:
+            whole, fraction = divmod(thousandths, 1000)
+            return (f"{whole}.{fraction:03d}".rstrip("0") if fraction else str(whole)), unit
+    return str(budget), "B"
+
+
+def _budget_bytes(amount: str, unit: str) -> int:
+    """Convert a decimal budget without rounding or binary floating-point error."""
+    text = amount.strip() or "0"
+    if not re.fullmatch(r"(?:[0-9]+(?:\.[0-9]*)?|\.[0-9]+)", text):
+        raise ValueError("Enter a non-negative monthly budget.")
+    scale = _BUDGET_UNITS.get(unit)
+    if scale is None:
+        raise ValueError("Choose a unit for the monthly budget.")
+    numerator, denominator = Decimal(text).as_integer_ratio()
+    count, remainder = divmod(numerator * scale, denominator)
+    if remainder:
+        raise ValueError("The monthly budget must equal a whole number of bytes.")
+    return count
+
+
+def _calendar_circle(canvas: tk.Canvas, diameter: int, background: str,
+                     fill: str, outline: str) -> tk.PhotoImage:
+    """Rasterize a date marker with blended edges on Tk's solid canvas."""
+    colors = [tuple(channel // 257 for channel in canvas.winfo_rgb(color))
+              for color in (background, outline or fill, fill or background)]
+    radius = diameter / 2
+    inner_radius = radius - 2 if outline else radius
+    pixels = bytearray()
+    for row in range(diameter):
+        for column in range(diameter):
+            distance = math.hypot(column + 0.5 - radius, row + 0.5 - radius)
+            outer = max(0.0, min(1.0, radius - distance + 0.5))
+            inner = max(0.0, min(1.0, inner_radius - distance + 0.5))
+            # Blend the interior and the ring independently with the panel.
+            for panel, edge, center in zip(*colors):
+                pixels.append(round(panel * (1 - outer) + edge * (outer - inner) + center * inner))
+    ppm = f"P6\n{diameter} {diameter}\n255\n".encode("ascii") + pixels
+    return tk.PhotoImage(master=canvas, data=ppm, format="ppm")
 
 
 class OptionsMixin:
@@ -413,39 +468,64 @@ class OptionsMixin:
                     self._pick_traffic_date(label, value, other))
             button.grid(row=row, column=1, sticky="w", pady=4)
             self.traffic_date_buttons.append((button, value))
-        self._field(filters, 3, "Monthly budget (bytes)", self.traffic_budget_var)
+        self._label(filters, "Monthly budget").grid(row=3, column=0, sticky="w", padx=(0, 10), pady=4)
+        budget_fields = ttk.Frame(filters)
+        budget_fields.grid(row=3, column=1, columnspan=3, sticky="w", pady=4)
+        amount = self._entry(budget_fields, self.traffic_budget_var, width=13)
+        amount.pack(side="left", padx=(0, 6))
+        amount.bind("<FocusOut>", self._refresh_traffic_budget)
+        amount.bind("<Return>", self._refresh_traffic_budget)
+        unit = ttk.Combobox(budget_fields, textvariable=self.traffic_budget_unit_var,
+                            values=tuple(_BUDGET_UNITS), state="readonly", width=5)
+        unit.pack(side="left")
+        unit.bind("<<ComboboxSelected>>", self._refresh_traffic_budget)
         self.traffic_budget_bar = ttk.Progressbar(filters, maximum=100)
         self.traffic_budget_bar.grid(row=4, column=0, sticky="ew", padx=(0, 10))
         self.traffic_budget_status = self._label(filters, "", LIGHT_DIM)
         self.traffic_budget_status.grid(row=4, column=1, columnspan=3, sticky="w")
-        meter = self._section(page, 1, "Relay traffic by address")
+        meter = ttk.LabelFrame(page, text="Relay traffic", padding=(12, 8))
+        meter.grid(row=1, column=0, sticky="ew", pady=(0, 10))
         meter.columnconfigure(0, weight=1)
+        actions = ttk.Frame(meter)
+        actions.grid(row=0, column=0, columnspan=2, sticky="ew", pady=(0, 6))
+        self.traffic_by_repo = tk.BooleanVar(value=False)
+        self._check(actions, "Group by repository", self.traffic_by_repo, self._refresh_traffic).pack(side="left")
+        self._button(actions, "Export CSV…", self._export_traffic).pack(side="right", padx=(8, 0))
+        self._button(actions, "Refresh", self._refresh_traffic).pack(side="right")
         columns = ("host", "repository", "upstream", "returned", "uploaded")
         style = ttk.Style(meter)
-        row_height = tkfont.nametofont("TkDefaultFont").metrics("linespace") + 8
+        label_font = tkfont.nametofont("TkDefaultFont")
+        row_height = label_font.metrics("linespace") + 12
         style.configure("OptionsTraffic.Treeview", rowheight=row_height)
         self.traffic_table = ttk.Treeview(meter, columns=columns, show="headings",
                                           displaycolumns=("host", "upstream", "returned", "uploaded"),
-                                          height=8, style="OptionsTraffic.Treeview")
+                                          height=3, style="OptionsTraffic.Treeview")
+        self.traffic_table.tag_configure("alternate", background="#F2F6FB")
         for name, title, width in zip(columns,
-                ("Relay host", "Repository", "Downloaded", "Returned", "Uploaded"), (145, 180, 110, 110, 110)):
-            anchor = "w" if name in ("host", "repository") else "e"
-            self.traffic_table.heading(name, text=title, anchor=anchor)
-            self.traffic_table.column(name, width=width, anchor=anchor)
-        self.traffic_table.grid(row=0, column=0, sticky="ew")
+                ("Relay host", "Repository", "Downloaded", "Returned", "Uploaded"), (128, 132, 106, 100, 100)):
+            self.traffic_table.heading(name, text=title, anchor="center")
+            minimum = label_font.measure(title) + 18
+            self.traffic_table.column(name, width=max(minimum, width), minwidth=minimum, anchor="center")
+        self.traffic_table.grid(row=1, column=0, sticky="ew")
         scrollbar = ttk.Scrollbar(meter, command=self.traffic_table.yview)
-        scrollbar.grid(row=0, column=1, sticky="ns")
+        scrollbar.grid(row=1, column=1, sticky="ns")
         horizontal = ttk.Scrollbar(meter, orient="horizontal", command=self.traffic_table.xview)
-        horizontal.grid(row=1, column=0, sticky="ew")
-        self.traffic_table.configure(yscrollcommand=scrollbar.set, xscrollcommand=horizontal.set)
+        horizontal.grid(row=2, column=0, sticky="ew")
+        scrollbar.grid_remove()
+        horizontal.grid_remove()
+
+        def update_scrollbar(bar, start, end) -> None:
+            bar.set(start, end)
+            if float(start) == 0 and float(end) == 1:
+                bar.grid_remove()
+            else:
+                bar.grid()
+
+        self.traffic_table.configure(
+            yscrollcommand=lambda start, end: update_scrollbar(scrollbar, start, end),
+            xscrollcommand=lambda start, end: update_scrollbar(horizontal, start, end))
         self.traffic_status = self._label(meter, "", LIGHT_DIM)
-        self.traffic_status.grid(row=2, column=0, sticky="w", pady=4)
-        actions = ttk.Frame(meter)
-        actions.grid(row=3, column=0, sticky="ew")
-        self.traffic_by_repo = tk.BooleanVar(value=False)
-        self._check(actions, "By repository", self.traffic_by_repo, self._refresh_traffic).pack(side="left")
-        self._button(actions, "Export CSV…", self._export_traffic).pack(side="right", padx=(8, 0))
-        self._button(actions, "Refresh", self._refresh_traffic).pack(side="right")
+        self.traffic_status.grid(row=3, column=0, sticky="w", pady=(6, 0))
         self._hint(meter, "Downloaded: upstream Git packs received by the relay.\n"
                           "Returned: archives and bundles received from the relay.\n"
                           "Uploaded: push bundles sent to the relay.", 4, column=0, span=2)
@@ -454,24 +534,28 @@ class OptionsMixin:
                            other: tk.StringVar) -> None:
         """Pick a calendar day or clear one end of the inclusive date range."""
         parent = self.options_win
-        panel = "#FFFFFF"
-        text = "#182433"
-        muted = "#586779"
-        accent = "#195DB0"
-        hover = "#E8F2FF"
+        panel = "#F5F8FC"
+        text = "#202D3D"
+        muted = "#626F80"
+        quiet = "#8A96A5"
+        accent = "#2161C6"
+        hover = "#E4EDF9"
         picker = tk.Toplevel(parent, bg=panel)
-        picker.title("Start date" if label == "From" else "End date")
+        picker.withdraw()
+        picker.title("Choose date")
+        self._set_window_icon(picker)
         picker.transient(parent)
         picker.resizable(False, False)
         picker.bind("<Escape>", lambda _event: picker.destroy())
 
-        selected = value.get()
+        selected = date.fromisoformat(value.get()) if value.get() else None
         today = date.today()
-        reference = selected or other.get() or today.isoformat()
-        month = date.fromisoformat(reference).replace(day=1)
         limit = date.fromisoformat(other.get()) if other.get() else None
         first = limit if limit and label == "To" else date.min
         last = limit if limit and label == "From" else date.max
+        cursor = selected or limit or today
+        month = cursor.replace(day=1)
+        hovered = None
 
         def apply_day(day: str) -> None:
             value.set(day)
@@ -479,103 +563,157 @@ class OptionsMixin:
             picker.destroy()
             self._refresh_traffic()
 
-        def move_month(direction: int) -> None:
-            nonlocal month
-            offset = -1 if direction < 0 else 32
-            month = (month + timedelta(days=offset)).replace(day=1)
-            draw_month()
-
         body = tk.Frame(picker, bg=panel)
-        body.pack(padx=14, pady=12)
+        body.pack(padx=16, pady=12)
         normal_font = tkfont.nametofont("TkDefaultFont")
-        heading_font = (normal_font.actual("family"), normal_font.actual("size") + 2, "bold")
-        cell_width = max(38, max(normal_font.measure(day) for day in calendar.day_abbr) + 12)
-        cell_height = max(32, normal_font.metrics("linespace") + 12)
+        family = normal_font.actual("family")
+        size = normal_font.actual("size")
+        heading_font = (family, size + 2, "bold")
+        cell = max(42, normal_font.metrics("linespace") + 16,
+                   max(normal_font.measure(day) for day in calendar.day_abbr) + 10)
 
-        def flat_button(caption, command, *, fill=panel, ink=text, hover_fill=hover) -> tk.Button:
-            button = tk.Button(body, text=caption, command=command, font=normal_font,
-                               bg=fill, fg=ink, activebackground=hover_fill, activeforeground=ink,
-                               disabledforeground="#8793A2", highlightbackground=fill,
-                               highlightcolor=accent, highlightthickness=1,
-                               borderwidth=0, relief="flat", overrelief="flat", padx=4, pady=2)
-
-            def activate_hover(_event) -> None:
-                if button.cget("state") != "disabled":
-                    button.configure(bg=hover_fill, highlightbackground=hover_fill)
-
-            def reset_hover(_event) -> None:
-                if button.cget("state") != "disabled":
-                    button.configure(bg=fill, highlightbackground=fill)
-
-            def invoke(_event) -> str:
-                button.invoke()
-                return "break"
-
-            button.bind("<Enter>", activate_hover)
-            button.bind("<Leave>", reset_hover)
-            button.bind("<Return>", invoke)
+        def flat_button(parent, caption, command, ink=text) -> tk.Button:
+            button = tk.Button(parent, text=caption, command=command, font=normal_font,
+                               bg=panel, fg=ink, activebackground=hover, activeforeground=ink,
+                               disabledforeground=quiet, highlightbackground=panel,
+                               highlightcolor=accent, highlightthickness=1, borderwidth=0,
+                               relief="flat", overrelief="flat", padx=8, pady=4)
+            button.bind("<Return>", lambda _event: button.invoke())
             return button
 
-        previous = flat_button("‹", lambda: move_month(-1), fill="#F3F6FA")
-        previous.grid(row=0, column=0, sticky="nsew", padx=2, pady=2)
-        heading = tk.Label(body, anchor="center", bg=panel, fg=text, font=heading_font)
-        heading.grid(row=0, column=1, columnspan=5, sticky="ew")
-        following = flat_button("›", lambda: move_month(1), fill="#F3F6FA")
-        following.grid(row=0, column=6, sticky="nsew", padx=2, pady=2)
-        body.rowconfigure(0, minsize=cell_height)
-        for column, weekday in enumerate(calendar.day_abbr):
-            tk.Label(body, text=weekday, anchor="center", bg=panel, fg=muted,
-                     font=normal_font).grid(row=1, column=column, sticky="ew", pady=(10, 4))
-            body.columnconfigure(column, minsize=cell_width, uniform="calendar_day")
+        context = "Start date" if label == "From" else "End date"
+        if selected:
+            context += f"  ·  {selected.isoformat()}"
+        tk.Label(body, text=context, anchor="w", bg=panel, fg=muted).pack(fill="x", pady=(0, 5))
+        header = tk.Frame(body, bg=panel)
+        header.pack(fill="x", pady=(0, 5))
+        heading = tk.Label(header, anchor="w", bg=panel, fg=text, font=heading_font)
+        heading.pack(side="left", fill="x", expand=True)
+        following = flat_button(header, "↓", lambda: move_month(1))
+        following.pack(side="right")
+        previous = flat_button(header, "↑", lambda: move_month(-1))
+        previous.pack(side="right")
 
-        divider = tk.Frame(body, bg="#E2E8F0", height=1)
-        clear = flat_button("Clear date", lambda: apply_day(""), ink=accent)
+        weekdays = tk.Canvas(body, bg=panel, width=cell * 7, height=normal_font.metrics("linespace") + 8,
+                             borderwidth=0, highlightthickness=0)
+        weekdays.pack()
+        for column, weekday in enumerate(calendar.day_abbr):
+            weekdays.create_text((column + 0.5) * cell, int(weekdays.cget("height")) / 2,
+                                 text=weekday, fill=muted, font=normal_font)
+
+        days = tk.Canvas(body, bg=panel, width=cell * 7, height=cell * 6,
+                         borderwidth=0, highlightthickness=0, takefocus=True)
+        days.pack()
+        markers: dict[tuple[str, str], tk.PhotoImage] = {}
+        tk.Frame(body, bg="#DBE5F2", height=1).pack(fill="x", pady=(6, 7))
+        footer = tk.Frame(body, bg=panel)
+        footer.pack(fill="x")
+        clear = flat_button(footer, "Clear date", lambda: apply_day(""), ink=accent)
+        clear.pack(side="left")
         if not selected:
             clear.configure(state="disabled")
-        cancel = flat_button("Cancel", picker.destroy, fill="#F3F6FA")
+        today_button = flat_button(footer, "Today", lambda: apply_day(today.isoformat()), ink=accent)
+        today_button.pack(side="left")
+        if not first <= today <= last:
+            today_button.configure(state="disabled")
+        flat_button(footer, "Cancel", picker.destroy).pack(side="right")
 
-        day_buttons: list[tk.Button] = []
+        def date_at(column: int, row: int) -> date | None:
+            if not (0 <= column < 7 and 0 <= row < 6):
+                return None
+            ordinal = month.toordinal() - month.weekday() + row * 7 + column
+            return date.fromordinal(ordinal) if 1 <= ordinal <= date.max.toordinal() else None
 
-        def draw_month() -> None:
+        def paint() -> None:
+            days.delete("all")
+            focused = picker.focus_get() == days
+            for row in range(6):
+                for column in range(7):
+                    current = date_at(column, row)
+                    if current is None:
+                        continue
+                    tag = current.isoformat()
+                    active = first <= current <= last
+                    x, y = (column + 0.5) * cell, (row + 0.5) * cell
+                    ink = text if current.month == month.month and active else quiet
+                    fill = ""
+                    outline = ""
+                    if active and current == selected:
+                        fill, ink = accent, "#FFFFFF"
+                    elif active and current == today:
+                        outline, ink = accent, accent
+                    if active and current == hovered and current != selected:
+                        fill = hover
+                    if focused and current == cursor and current != selected:
+                        outline = accent if active else quiet
+                    if fill or outline:
+                        key = (fill, outline)
+                        if key not in markers:
+                            markers[key] = _calendar_circle(days, cell - 6, panel, fill, outline)
+                        days.create_image(x, y, image=markers[key], tags=(tag, "date_circle"))
+                    days.create_text(x, y, text=str(current.day), fill=ink, font=normal_font,
+                                     tags=(tag, "date_number"))
+
+        def redraw_month() -> None:
             heading.configure(text=f"{calendar.month_name[month.month]} {month.year}")
             previous.configure(state="disabled" if month == date.min else "normal")
             following.configure(state="disabled" if month == date.max.replace(day=1) else "normal")
-            for button in day_buttons:
-                button.destroy()
-            day_buttons.clear()
-            weeks = calendar.Calendar().monthdayscalendar(month.year, month.month)
-            for row in range(2, 8):
-                body.rowconfigure(row, minsize=cell_height if row < 2 + len(weeks) else 0)
-            for row, week in enumerate(weeks, 2):
-                for column, day in enumerate(week):
-                    if not day:
-                        continue
-                    current = month.replace(day=day)
-                    iso_day = current.isoformat()
-                    if iso_day == selected:
-                        fill, ink, hover_fill = accent, panel, "#124A90"
-                    elif current == today:
-                        fill, ink, hover_fill = hover, accent, "#D5E8FF"
-                    else:
-                        fill, ink, hover_fill = panel, text, hover
-                    button = flat_button(str(day), lambda day=iso_day: apply_day(day),
-                                         fill=fill, ink=ink, hover_fill=hover_fill)
-                    if current < first or current > last:
-                        button.configure(state="disabled", bg=panel, highlightbackground=panel)
-                    button.grid(row=row, column=column, sticky="nsew", padx=2, pady=2)
-                    day_buttons.append(button)
-            footer = 2 + len(weeks)
-            divider.grid(row=footer, column=0, columnspan=7, sticky="ew", pady=(9, 7))
-            clear.grid(row=footer + 1, column=0, columnspan=3, sticky="w", ipadx=4)
-            cancel.grid(row=footer + 1, column=4, columnspan=3, sticky="e", ipadx=8)
+            paint()
 
-        draw_month()
+        def move_month(direction: int) -> str:
+            nonlocal month, cursor, hovered
+            if (direction < 0 and month == date.min) or (direction > 0 and month == date.max.replace(day=1)):
+                return "break"
+            month = (month + timedelta(days=-1 if direction < 0 else 32)).replace(day=1)
+            cursor = month.replace(day=min(cursor.day, calendar.monthrange(month.year, month.month)[1]))
+            hovered = None
+            redraw_month()
+            return "break"
+
+        def move_day(offset: int) -> str:
+            nonlocal cursor, month, hovered
+            ordinal = min(date.max.toordinal(), max(1, cursor.toordinal() + offset))
+            cursor = date.fromordinal(ordinal)
+            month = cursor.replace(day=1)
+            hovered = None
+            redraw_month()
+            return "break"
+
+        def hover_day(event) -> None:
+            nonlocal hovered
+            current = date_at(event.x // cell, event.y // cell) if event.type == tk.EventType.Motion else None
+            if current != hovered:
+                hovered = current
+                days.configure(cursor="hand2" if current and first <= current <= last else "")
+                paint()
+
+        def select_day(event) -> str:
+            current = date_at(event.x // cell, event.y // cell) if event.num == 1 else cursor
+            if current is not None and first <= current <= last:
+                apply_day(current.isoformat())
+            return "break"
+
+        days.bind("<Motion>", hover_day)
+        days.bind("<Leave>", hover_day)
+        days.bind("<FocusIn>", lambda _event: paint())
+        days.bind("<FocusOut>", lambda _event: paint())
+        days.bind("<Button-1>", select_day)
+        days.bind("<Return>", select_day)
+        days.bind("<space>", select_day)
+        for key, offset in (("Left", -1), ("Right", 1), ("Up", -7), ("Down", 7)):
+            days.bind(f"<{key}>", lambda _event, step=offset: move_day(step))
+        days.bind("<Prior>", lambda _event: move_month(-1))
+        days.bind("<Next>", lambda _event: move_month(1))
+
+        redraw_month()
         picker.update_idletasks()
         x = parent.winfo_rootx() + (parent.winfo_width() - picker.winfo_reqwidth()) // 2
         y = parent.winfo_rooty() + (parent.winfo_height() - picker.winfo_reqheight()) // 2
         picker.geometry(f"+{max(x, 0)}+{max(y, 0)}")
+        picker.deiconify()
+        picker.update_idletasks()
         picker.grab_set()
-        picker.focus_force()
+        days.focus_force()
 
     def _traffic_bounds(self) -> tuple[str, str] | None:
         view = self.traffic_period.get()
@@ -602,29 +740,42 @@ class OptionsMixin:
         columns = self.traffic_table.cget("columns")
         self.traffic_table.configure(displaycolumns=columns if by_repo else tuple(
             column for column in columns if column != "repository"))
-        self.traffic_budget_bar.configure(value=0)
-        self.traffic_budget_status.configure(text="Monthly budget disabled")
-        for row in self.traffic_table.get_children():
-            self.traffic_table.delete(row)
+        self.traffic_table.delete(*self.traffic_table.get_children())
         try:
             rows = relay_traffic.details(self._traffic_bounds(), by_repo=by_repo)
-            budget = int(self.traffic_budget_var.get() or 0)
+        except (OSError, ValueError) as exc:
+            self.traffic_status.configure(text=str(exc))
+            self.traffic_status.grid()
+            rows = []
+        else:
+            self.traffic_status.configure(text="" if rows else "No relay traffic recorded yet.")
+            if rows:
+                self.traffic_status.grid_remove()
+            else:
+                self.traffic_status.grid()
+        self.traffic_table.configure(height=max(2, min(6, len(rows))))
+        for index, (host, repo, upstream, returned, uploaded) in enumerate(rows):
+            self.traffic_table.insert(
+                "", "end", tags=("alternate",) if index % 2 else (),
+                values=(host, repo or "(unknown)", format_size(upstream),
+                        format_size(returned), format_size(uploaded)))
+        self._refresh_traffic_budget()
+
+    def _refresh_traffic_budget(self, _event=None) -> None:
+        self.traffic_budget_bar.configure(value=0)
+        try:
+            budget = _budget_bytes(self.traffic_budget_var.get(), self.traffic_budget_unit_var.get())
             host = relay_traffic.normalize_host(self.host_var.get())
-            if budget > 0 and host:
+            if budget and host:
                 month = relay_traffic.details(relay_traffic.period(month="current"))
                 used = next((up + back + upload for address, _, up, back, upload in month if address == host), 0)
                 self.traffic_budget_bar.configure(value=min(100, used / budget * 100))
-                self.traffic_budget_status.configure(
-                    text=f"This month on {host}: {format_size(used)} / {format_size(budget)}")
-            elif budget < 0:
-                raise ValueError("Monthly budget must be non-negative.")
+                message = f"This month on {host}: {format_size(used)} / {format_size(budget)}"
+            else:
+                message = "Set a relay host to view monthly usage." if budget else "Monthly budget disabled"
         except (OSError, ValueError) as exc:
-            self.traffic_status.configure(text=str(exc))
-            return
-        for host, repo, upstream, returned, uploaded in rows:
-            self.traffic_table.insert("", "end", values=(host, repo or "(unknown)", format_size(upstream),
-                                                          format_size(returned), format_size(uploaded)))
-        self.traffic_status.configure(text="" if rows else "No relay traffic recorded yet.")
+            message = str(exc)
+        self.traffic_budget_status.configure(text=message)
 
     def _build_options_profiles(self, page: ttk.Frame) -> None:
         group = self._section(page, 0, "Relay profiles")
@@ -780,7 +931,9 @@ class OptionsMixin:
         self.password_var.set(self.remote.password)
         self.key_var.set(self.remote.key)
         self.backend_var.set(self.remote.backend)
-        self.traffic_budget_var.set(str(self.remote.traffic_budget_bytes))
+        amount, unit = _budget_fields(self.remote.traffic_budget_bytes)
+        self.traffic_budget_var.set(amount)
+        self.traffic_budget_unit_var.set(unit)
         self.depth_var.set(str(self.options.depth))
         self.branch_var.set(self.options.branch)
         self.recurse_var.set(self.options.recurse_submodules)
@@ -1007,11 +1160,9 @@ class OptionsMixin:
         except ValueError:
             raise RelayError("port must be an integer")
         try:
-            budget = int(self.traffic_budget_var.get().strip() or "0")
-        except ValueError:
-            raise RelayError("monthly traffic budget must be a whole number of bytes")
-        if budget < 0:
-            raise RelayError("monthly traffic budget cannot be negative")
+            budget = _budget_bytes(self.traffic_budget_var.get(), self.traffic_budget_unit_var.get())
+        except ValueError as exc:
+            raise RelayError(str(exc)) from exc
         remote = Remote(
             host=self.host_var.get().strip(),
             user=self.user_var.get().strip(),

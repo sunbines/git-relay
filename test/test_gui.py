@@ -9,6 +9,7 @@ from support import TempCase
 
 import git_relay_gui_launcher as launcher
 import relay_history
+import relay_traffic
 from relay_common import CloneOptions, GitOptions, Remote, load_config
 
 try:
@@ -18,7 +19,13 @@ except ImportError:
 else:
     import git_relay_gui as gui_module
     import git_relay_gui_common as common
-    from git_relay_gui_options import OptionsMixin
+    from git_relay_gui_options import OptionsMixin, _budget_bytes, _budget_fields
+
+
+def _destroy_root(root):
+    for callback in root.tk.call("after", "info"):
+        root.tk.call("after", "cancel", callback)
+    root.destroy()
 
 
 class LauncherTests(TempCase):
@@ -38,6 +45,18 @@ class LauncherTests(TempCase):
 
 @unittest.skipIf(tk is None, "Tkinter is unavailable")
 class GuiHelpersTests(TempCase):
+    def test_monthly_budget_units_round_trip_without_changing_bytes(self):
+        self.assertEqual(_budget_bytes("1.5", "GiB"), 1610612736)
+        self.assertEqual(_budget_bytes("512", "MiB"), 536870912)
+        self.assertEqual(_budget_fields(50 << 30), ("50", "GiB"))
+        self.assertEqual(_budget_fields(1536), ("1.5", "KiB"))
+        for budget in (0, 31, 1048577, 1610612736, 1999999999, 2 << 40):
+            with self.subTest(budget=budget):
+                self.assertEqual(_budget_bytes(*_budget_fields(budget)), budget)
+        for amount in ("-1", "abc", "0.5", "NaN"):
+            with self.subTest(amount=amount), self.assertRaises(ValueError):
+                _budget_bytes(amount, "B")
+
     def test_terminal_help_uses_cli_help_for_top_level_and_subcommands(self):
         terminal = SimpleNamespace(_append=Mock())
         for command in ("", "check", "clone", "branches", "cache", "history", "traffic", "fetch", "fetch-all"):
@@ -113,7 +132,7 @@ class GuiHelpersTests(TempCase):
             root = tk.Tk()
         except tk.TclError as exc:
             self.skipTest(str(exc))
-        self.addCleanup(root.destroy)
+        self.addCleanup(_destroy_root, root)
         root.withdraw()
         gui = gui_module.RelayGUI(root, self.root / "missing.toml", start_dir=self.root)
         gui._select_options_page(4)
@@ -128,7 +147,7 @@ class GuiHelpersTests(TempCase):
             root = tk.Tk()
         except tk.TclError as exc:
             self.skipTest(str(exc))
-        self.addCleanup(root.destroy)
+        self.addCleanup(_destroy_root, root)
         gui = gui_module.RelayGUI(root, self.root / "missing.toml", start_dir=self.root)
         gui._show_options()
         root.update()
@@ -151,13 +170,45 @@ class GuiHelpersTests(TempCase):
         self.assertEqual((win.winfo_width(), win.winfo_height()), size)
 
     @unittest.skipUnless(os.name == "nt", "Requires a native Windows desktop")
+    def test_traffic_budget_saves_bytes_and_table_fits_small_results(self):
+        try:
+            root = tk.Tk()
+        except tk.TclError as exc:
+            self.skipTest(str(exc))
+        self.addCleanup(_destroy_root, root)
+        config = self.root / "git-relay.toml"
+        common.save_config(config, Remote(host="relay.example", traffic_budget_bytes=50 << 30),
+                           CloneOptions(download_dir=str(self.root)), GitOptions())
+        relay_traffic.record("relay.example", 53 << 20, 54 << 20)
+        relay_traffic.record("other.example", 2 << 20, 1 << 20)
+        gui = gui_module.RelayGUI(root, config, start_dir=self.root)
+        gui._select_options_page(4)
+        self.assertEqual((gui.traffic_budget_var.get(), gui.traffic_budget_unit_var.get()), ("50", "GiB"))
+        self.assertEqual(int(gui.traffic_table.cget("height")), 2)
+        _, alternate = gui.traffic_table.get_children()
+        self.assertIn("alternate", gui.traffic_table.item(alternate, "tags"))
+        self.assertEqual(gui.traffic_table.heading("upstream", "text"), "Downloaded")
+        for column in gui.traffic_table.cget("columns"):
+            self.assertEqual(str(gui.traffic_table.heading(column, "anchor")), "center")
+            self.assertEqual(str(gui.traffic_table.column(column, "anchor")), "center")
+        self.assertEqual(gui.traffic_table.item(alternate, "values"),
+                         ("relay.example", "(unknown)", "53.0 MiB", "54.0 MiB", "0 B"))
+
+        gui.traffic_budget_unit_var.set("MiB")
+        gui.traffic_budget_var.set("256.5")
+        gui._refresh_traffic_budget()
+        self.assertIn("256.5 MiB", gui.traffic_budget_status.cget("text"))
+        self.assertTrue(gui._save_settings())
+        self.assertEqual(load_config(config)[0].traffic_budget_bytes, 268959744)
+
+    @unittest.skipUnless(os.name == "nt", "Requires a native Windows desktop")
     @patch("relay_traffic.details", return_value=[])
     def test_traffic_dates_are_selected_in_calendar(self, totals):
         try:
             root = tk.Tk()
         except tk.TclError as exc:
             self.skipTest(str(exc))
-        self.addCleanup(root.destroy)
+        self.addCleanup(_destroy_root, root)
         gui = gui_module.RelayGUI(root, self.root / "missing.toml", start_dir=self.root)
         gui._select_options_page(4)
         gui._show_options()
@@ -166,22 +217,57 @@ class GuiHelpersTests(TempCase):
         from_button, to_button = [button for button, _ in gui.traffic_date_buttons]
         from_button.invoke()
         picker = gui.options_win.grab_current()
-        controls = picker.winfo_children()[0].winfo_children()
-        buttons = {widget.cget("text"): widget for widget in controls if hasattr(widget, "invoke")}
-        self.assertEqual(buttons["29"].cget("state"), "disabled")
-        buttons["27"].invoke()
+        root.update()
+
+        def date_grid(dialog):
+            return next(widget for widget in dialog.winfo_children()[0].winfo_children()
+                        if isinstance(widget, tk.Canvas) and widget.find_withtag("date_number"))
+
+        def date_number(grid, day):
+            return grid.find_withtag(f"{day}&&date_number")[0]
+
+        def click_date(grid, day):
+            x, y = grid.coords(date_number(grid, day))
+            grid.event_generate("<Button-1>", x=int(x), y=int(y))
+
+        grid = date_grid(picker)
+        self.assertNotEqual(grid.itemcget(date_number(grid, "2024-02-28"), "fill"),
+                            grid.itemcget(date_number(grid, "2024-02-29"), "fill"))
+        click_date(grid, "2024-02-29")
+        self.assertEqual(gui.traffic_from.get(), "")
+        click_date(grid, "2024-02-27")
         self.assertEqual(gui.traffic_period.get(), "Custom")
         self.assertEqual(from_button.cget("text"), "2024-02-27")
         totals.assert_called_with(("2024-02-27", "2024-02-28"), by_repo=False)
 
         to_button.invoke()
         picker = gui.options_win.grab_current()
-        controls = picker.winfo_children()[0].winfo_children()
-        buttons = {widget.cget("text"): widget for widget in controls if hasattr(widget, "invoke")}
-        self.assertNotEqual(buttons["28"].cget("bg"), buttons["29"].cget("bg"))
-        buttons["›"].invoke()
-        controls = picker.winfo_children()[0].winfo_children()
-        self.assertIn("31", [widget.cget("text") for widget in controls if hasattr(widget, "invoke")])
-        buttons["Clear date"].invoke()
+        root.update()
+        grid = date_grid(picker)
+        marker, = grid.find_withtag("2024-02-28&&date_circle")
+        self.assertEqual(grid.type(marker), "image")
+        photo = grid.itemcget(marker, "image")
+        width = grid.tk.call("image", "width", photo)
+        background = grid.tk.call(photo, "get", 0, 0)
+        center = grid.tk.call(photo, "get", width // 2, width // 2)
+        self.assertNotEqual(center, background)
+        rim = [grid.tk.call(photo, "get", x, 0) for x in range(width)]
+        self.assertTrue(any(pixel not in (background, center) for pixel in rim))
+        self.assertTrue(grid.find_withtag("2024-03-01&&date_number"))
+        size = (picker.winfo_width(), picker.winfo_height())
+        grid.event_generate("<Next>")
+        root.update()
+        self.assertTrue(grid.find_withtag("2024-03-31&&date_number"))
+        self.assertEqual((picker.winfo_width(), picker.winfo_height()), size)
+        click_date(grid, "2024-02-26")
+        self.assertEqual(gui.traffic_to.get(), "2024-02-28")
+        click_date(grid, "2024-04-01")
+        self.assertEqual(gui.traffic_to.get(), "2024-04-01")
+
+        to_button.invoke()
+        picker = gui.options_win.grab_current()
+        footer = picker.winfo_children()[0].winfo_children()[-1]
+        clear = next(button for button in footer.winfo_children() if button.cget("text") == "Clear date")
+        clear.invoke()
         self.assertEqual(gui.traffic_to.get(), "")
         totals.assert_called_with(("2024-02-27", "9999-12-31"), by_repo=False)
