@@ -40,25 +40,55 @@ class PackageTests(TempCase):
         man = stage / "usr/share/man/man1/git-relay.1.gz"
         self.assertEqual(gzip.decompress(man.read_bytes()), (ROOT / "man/git-relay.1").read_bytes())
 
-    @unittest.skipUnless(os.name != "nt" and shutil.which("sh"), "Requires a Unix shell")
-    def test_source_install_places_manual_in_prefix_and_removes_only_its_link(self):
+    def _source_install_fixture(self):
         source = self.root / "checkout"
-        files = ("setup-git-relay.sh", "script/git-relay", "src/git_relay.py", "man/git-relay.1")
+        files = ["setup-git-relay.sh", "script/git-relay", "man/git-relay.1"]
+        files.extend(path.relative_to(ROOT) for path in (ROOT / "src").glob("*.py"))
         for relative in files:
             dest = source / relative
             dest.parent.mkdir(parents=True, exist_ok=True)
             shutil.copyfile(ROOT / relative, dest)
         # This fixture has no configuration template. Setup cannot write a
         # system-wide /etc configuration while exercising a local prefix.
-        prefix = self.root / "prefix"
-        install = ["sh", str(source / "setup-git-relay.sh"), "--prefix", str(prefix)]
-        subprocess.run(install, check=True, capture_output=True)
+        return source, self.root / "custom prefix"
+
+    @unittest.skipUnless(os.name != "nt" and shutil.which("sh"), "Requires a Unix shell")
+    def test_source_install_upgrades_legacy_links_and_survives_moving_checkout(self):
+        source, prefix = self._source_install_fixture()
+        command = prefix / "bin/git-relay"
         manual = prefix / "share/man/man1/git-relay.1"
-        self.assertTrue(manual.is_symlink())
-        self.assertEqual(manual.resolve(), source / "man/git-relay.1")
-        subprocess.run([*install, "--uninstall"], check=True, capture_output=True)
+        library = prefix / "lib/git-relay"
+        command.parent.mkdir(parents=True)
+        manual.parent.mkdir(parents=True)
+        command.symlink_to(source / "script/git-relay")
+        manual.symlink_to(source / "man/git-relay.1")
+        install = ["sh", str(source / "setup-git-relay.sh"), "--prefix", str(prefix)]
+
+        subprocess.run(install, check=True, capture_output=True)
+        self.assertEqual(command.resolve(), library / "script/git-relay")
+        self.assertEqual(manual.resolve(), library / "man/git-relay.1")
+        expected_manual = manual.read_bytes()
+        subprocess.run(install, check=True, capture_output=True)
+        source.rename(self.root / "moved checkout")
+        version = subprocess.check_output([str(command), "--version"], encoding="utf-8")
+        self.assertIn("git-relay v", version)
+        self.assertIn("Built:", version)
+        self.assertEqual(manual.read_bytes(), expected_manual)
+
+        subprocess.run(["sh", str(library / "setup-git-relay.sh"), "--uninstall"],
+                       check=True, capture_output=True, cwd=self.root)
+        self.assertFalse(command.is_symlink())
         self.assertFalse(manual.exists())
+        self.assertFalse(manual.is_symlink())
+        self.assertFalse(library.exists())
+
+    @unittest.skipUnless(os.name != "nt" and shutil.which("sh"), "Requires a Unix shell")
+    def test_source_install_leaves_unrelated_manual_in_place(self):
+        source, prefix = self._source_install_fixture()
+        manual = prefix / "share/man/man1/git-relay.1"
+        manual.parent.mkdir(parents=True)
         manual.write_text("existing manual")
+        install = ["sh", str(source / "setup-git-relay.sh"), "--prefix", str(prefix)]
         self.assertNotEqual(subprocess.run(install, capture_output=True).returncode, 0)
         self.assertEqual(manual.read_text(), "existing manual")
         self.assertFalse((prefix / "bin/git-relay").exists())

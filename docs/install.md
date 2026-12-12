@@ -51,9 +51,11 @@ cd git-relay
 
 安装脚本会做三件事：
 
-1. 把 `git-relay` 命令链接到 PATH：root 默认 `/usr/local/bin`，普通用户默认 `~/.local/bin`；可用 `--prefix DIR` 指定其他位置。
+1. 将程序和手册复制到安装前缀下的 `lib/git-relay/`，再从 `bin/` 和 `share/man/man1/` 链接到该副本。root 默认使用 `/usr/local`，普通用户默认使用 `~/.local`，也可以用 `--prefix DIR` 指定。安装后可以移动或删除源码仓库。
 2. 若 `/etc/git-relay/git-relay.toml` 不存在，复制 `conf/git-relay.toml.example` 作为模板，不会覆盖已有配置。
 3. 提示 `~/.local/bin` 是否已在 `PATH` 中。
+
+如果此前在同一仓库运行过旧安装脚本，在原仓库里运行新版脚本即可将旧的源码链接迁移到独立副本。以后升级时也可以用新版源码再次运行安装脚本。
 
 脚本依赖 `python3`，不会自动安装 Python 包。需要密码登录时补装 Paramiko：
 
@@ -267,7 +269,16 @@ python -m pip uninstall git-relay
 ./setup-git-relay.sh --uninstall
 ```
 
-卸载只会移除命令链接，不会删除 `/etc/git-relay/git-relay.toml`。需要连同构建产物和 Python 缓存一起清理时加 `--build`：
+卸载会移除程序副本和安装时创建的命令及手册入口，并保留 `/etc/git-relay/git-relay.toml`。源码仓库已经移走时，可直接运行安装时保留的脚本。自定义安装前缀时，将下面的前缀换成安装位置。
+
+```bash
+# root 默认安装
+sh /usr/local/lib/git-relay/setup-git-relay.sh --uninstall
+# 普通用户默认安装
+sh "$HOME/.local/lib/git-relay/setup-git-relay.sh" --uninstall
+```
+
+需要连同源码仓库里的构建产物和 Python 缓存一起清理时，在仓库中使用 `--build`。
 
 ```bash
 ./setup-git-relay.sh --uninstall --build

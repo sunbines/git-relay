@@ -171,17 +171,17 @@ Linux 下也可以使用图形界面（需要图形环境和 `tkinter`）：
 git-relay --version
 ```
 
-脚本会把 [`script/git-relay`](../script/git-relay) 链接到 PATH，并把配置模板复制到 `/etc/git-relay/git-relay.toml`：
+安装脚本把程序和手册复制到安装前缀下的 `lib/git-relay/`，并将命令链接放到前缀的 `bin/`。
 
 - root 用户默认安装到 `/usr/local/bin`。
 - 普通用户默认安装到 `~/.local/bin`。
-- 用 `--prefix DIR` 可以安装到 `DIR/bin`。
-- 用 `--uninstall` 卸载（不会删除 `/etc/git-relay/git-relay.toml`）；配合 `--build` 同时删除 `.build-venv`、`build`、`dist` 和 `__pycache__`。
-- 用 `--force` 覆盖同名文件，或删除不是本仓库安装的同名文件。
+- 用 `--prefix DIR` 可以把程序装在 `DIR/lib/git-relay`，命令入口放在 `DIR/bin`。
+- 用 `--uninstall` 卸载并保留 `/etc/git-relay/git-relay.toml`。在源码仓库执行时可以加 `--build`，同时删除构建产物和 Python 缓存。
+- 用 `--force` 覆盖冲突的命令或手册入口。卸载时加 `--force` 可以移除其他方式安装的同名命令。
 
 配置模板只在目标文件不存在时复制，不会覆盖已有配置。普通用户安装时，如果无权写 `/etc/git-relay`，脚本会尝试用 `sudo` 创建目录并复制模板；没有 `sudo` 时会打印手动执行的命令。
 
-如果 `~/.local/bin` 不在 `PATH`，脚本会打印需要添加的 `export PATH=...`。安装的是指向本仓库的符号链接，仓库移动后需要重新执行安装脚本；不安装时仍可使用 `./script/git-relay`。配置默认读取 `/etc/git-relay/git-relay.toml`，与当前工作目录无关。
+如果 `~/.local/bin` 不在 `PATH`，脚本会打印需要添加的 `export PATH=...`。安装后可以移动或删除源码仓库。直接运行仓库中的 `./script/git-relay` 也能使用。配置默认读取 `/etc/git-relay/git-relay.toml`。
 
 Windows 双击打包后的 `dist\git-relay.exe` 即可，不需要这个脚本。
 
