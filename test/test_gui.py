@@ -111,6 +111,34 @@ class GuiHelpersTests(TempCase):
         self.assertEqual(gui.log_text.index(gui.cmd_bar), "2.0")
 
     @unittest.skipUnless(os.name == "nt", "Requires a native Windows desktop")
+    def test_options_scroll_without_moving_the_footer(self):
+        try:
+            root = tk.Tk()
+        except tk.TclError as exc:
+            self.skipTest(str(exc))
+        self.addCleanup(root.destroy)
+        gui = gui_module.RelayGUI(root, self.root / "missing.toml", start_dir=self.root)
+        gui._show_options()
+        root.update()
+        win = gui.options_win
+        viewport = gui.options_viewport
+        size = (win.winfo_width(), win.winfo_height())
+        self.assertLessEqual(size[0], 840)
+        self.assertLessEqual(size[1], 550)
+        self.assertLess(viewport.yview()[1], 1.0)
+        footer_y = gui.save_button.winfo_rooty()
+        gui._scroll_options_page(SimpleNamespace(widget=viewport, num=5, delta=0))
+        root.update()
+        self.assertGreater(viewport.yview()[0], 0.0)
+        self.assertEqual(gui.save_button.winfo_rooty(), footer_y)
+
+        gui._select_options_page(2)
+        root.update()
+        self.assertFalse(gui.options_pages["Connection"].winfo_ismapped())
+        self.assertEqual(viewport.yview(), (0.0, 1.0))
+        self.assertEqual((win.winfo_width(), win.winfo_height()), size)
+
+    @unittest.skipUnless(os.name == "nt", "Requires a native Windows desktop")
     @patch("relay_traffic.details", return_value=[])
     def test_traffic_dates_are_selected_in_calendar(self, totals):
         try:
@@ -128,7 +156,7 @@ class GuiHelpersTests(TempCase):
         picker = gui.options_win.grab_current()
         controls = picker.winfo_children()[0].winfo_children()
         buttons = {widget.cget("text"): widget for widget in controls if hasattr(widget, "invoke")}
-        self.assertTrue(buttons["29"].instate(["disabled"]))
+        self.assertEqual(buttons["29"].cget("state"), "disabled")
         buttons["27"].invoke()
         self.assertEqual(gui.traffic_period.get(), "Custom")
         self.assertEqual(from_button.cget("text"), "2024-02-27")
@@ -138,9 +166,10 @@ class GuiHelpersTests(TempCase):
         picker = gui.options_win.grab_current()
         controls = picker.winfo_children()[0].winfo_children()
         buttons = {widget.cget("text"): widget for widget in controls if hasattr(widget, "invoke")}
+        self.assertNotEqual(buttons["28"].cget("bg"), buttons["29"].cget("bg"))
         buttons["›"].invoke()
         controls = picker.winfo_children()[0].winfo_children()
-        self.assertIn("31", [widget.cget("text") for widget in controls])
+        self.assertIn("31", [widget.cget("text") for widget in controls if hasattr(widget, "invoke")])
         buttons["Clear date"].invoke()
         self.assertEqual(gui.traffic_to.get(), "")
         totals.assert_called_with(("2024-02-27", "9999-12-31"), by_repo=False)

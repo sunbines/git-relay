@@ -68,6 +68,7 @@ class OptionsMixin:
         win.transient(self.root)
         win.protocol("WM_DELETE_WINDOW", self._cancel_options)
         win.columnconfigure(0, weight=1)
+        win.rowconfigure(0, weight=1)
 
         body = ttk.Frame(win, padding=(14, 12))
         body.grid(row=0, column=0, sticky="nsew")
@@ -134,16 +135,45 @@ class OptionsMixin:
         nav.bind("<End>", lambda _event: self._select_options_page(
             len(OPTIONS_PAGES) - 1))
 
-        # Every page sits in the same cell and is raised on top of the others:
-        # switching pages never changes the dialog's size.
+        # The selected page gets its own scrolling area. Keep the page list
+        # and action buttons visible even when a long form needs scrolling.
         holder = ttk.Frame(body)
         holder.grid(row=0, column=1, sticky="nsew")
         holder.columnconfigure(0, weight=1)
         holder.rowconfigure(0, weight=1)
+        viewport = tk.Canvas(holder, bg=dialog_bg, width=1, height=1,
+                             bd=0, highlightthickness=0)
+        viewport.grid(row=0, column=0, sticky="nsew")
+        scroll = ttk.Scrollbar(holder, orient="vertical", command=viewport.yview)
+        scroll.grid(row=0, column=1, sticky="ns")
+        horizontal = ttk.Scrollbar(holder, orient="horizontal", command=viewport.xview)
+        viewport.configure(yscrollcommand=scroll.set, xscrollcommand=horizontal.set)
+        pages = ttk.Frame(viewport)
+        pages.columnconfigure(0, weight=1)
+        page_window = viewport.create_window(0, 0, window=pages, anchor="nw")
+
+        def fit_page(_event=None) -> None:
+            page = self.options_pages[OPTIONS_PAGES[self.options_page_index]]
+            width = viewport.winfo_width()
+            required_width = page.winfo_reqwidth()
+            viewport.itemconfigure(page_window, width=max(width, required_width))
+            if required_width > width:
+                horizontal.grid(row=1, column=0, sticky="ew")
+            else:
+                horizontal.grid_remove()
+                viewport.xview_moveto(0)
+
+        viewport.bind("<Configure>", fit_page)
+        pages.bind("<Configure>", lambda _event: viewport.configure(scrollregion=viewport.bbox(page_window)))
+        self.options_viewport = viewport
+        self._fit_options_page = fit_page
+        win.bind("<MouseWheel>", self._scroll_options_page)
+        win.bind("<Button-4>", self._scroll_options_page)
+        win.bind("<Button-5>", self._scroll_options_page)
+        win.bind("<FocusIn>", self._reveal_options_focus)
         self.options_pages: dict[str, ttk.Frame] = {}
         for name in OPTIONS_PAGES:
-            page = ttk.Frame(holder)
-            page.grid(row=0, column=0, sticky="nsew")
+            page = ttk.Frame(pages)
             page.columnconfigure(0, weight=1)
             self.options_pages[name] = page
 
@@ -164,6 +194,7 @@ class OptionsMixin:
             body, text="", anchor="w", foreground=LIGHT_DIM)
         self.options_status.grid(row=1, column=0, columnspan=2, sticky="ew",
                                  pady=(10, 0))
+        body.bind("<Configure>", lambda event: self.options_status.configure(wraplength=max(1, event.width - 28)))
 
         # Bottom row as in Git Bash's Options dialog: About on the left, and
         # Save (apply and close) / Cancel (discard and close) / Apply (apply,
@@ -183,13 +214,44 @@ class OptionsMixin:
 
         win.bind("<Escape>", lambda _event: self._cancel_options())
         self.options_page_index = 0
+        self.options_pages[OPTIONS_PAGES[0]].grid(row=0, column=0, sticky="ew")
         self._select_options_page(0)
-        # Size the dialog to what its controls ask for, then keep it fixed.
-        win.update_idletasks()
-        width = max(780, win.winfo_reqwidth())
-        win.geometry(f"{width}x{win.winfo_reqheight()}")
-        win.resizable(False, False)
+        width = min(840, win.winfo_screenwidth() - 48)
+        height = min(550, win.winfo_screenheight() - 104)
+        win.geometry(f"{width}x{height}")
+        win.minsize(min(width, 740), min(height, 420))
         self.options_win = win
+
+    def _scroll_options_page(self, event) -> str | None:
+        """Scroll the form while leaving scrolling inside tables and text boxes intact."""
+        if isinstance(event.widget, (ttk.Treeview, tk.Text)):
+            return None
+        if event.num in (4, 5):
+            steps = -1 if event.num == 4 else 1
+        else:
+            steps = max(1, abs(event.delta) // 120) * (-1 if event.delta > 0 else 1)
+        self.options_viewport.yview_scroll(steps, "units")
+        return "break"
+
+    def _reveal_options_focus(self, event) -> None:
+        """Keep a form control visible when moving through the page with Tab."""
+        viewport = self.options_viewport
+        page = self.options_pages[OPTIONS_PAGES[self.options_page_index]]
+        widget = event.widget
+        if not str(widget).startswith(f"{page}."):
+            return
+        for move, start, offset, size, visible, total in (
+            (viewport.xview_moveto, viewport.canvasx(0), widget.winfo_rootx() - viewport.winfo_rootx(),
+             widget.winfo_width(), viewport.winfo_width(), page.winfo_width()),
+            (viewport.yview_moveto, viewport.canvasy(0), widget.winfo_rooty() - viewport.winfo_rooty(),
+             widget.winfo_height(), viewport.winfo_height(), page.winfo_height()),
+        ):
+            if total <= visible:
+                continue
+            if offset < 0:
+                move(max(0, start + offset) / total)
+            elif offset + size > visible:
+                move((start + offset + size - visible) / total)
 
     def _build_options_connection(self, page: ttk.Frame) -> None:
         """Connection page: relay host, credentials and download directory."""
@@ -386,20 +448,26 @@ class OptionsMixin:
         self._button(actions, "Refresh", self._refresh_traffic).pack(side="right")
         self._hint(meter, "Downloaded: upstream Git packs received by the relay.\n"
                           "Returned: archives and bundles received from the relay.\n"
-                          "Uploaded: push bundles sent to the relay.", 4)
+                          "Uploaded: push bundles sent to the relay.", 4, column=0, span=2)
 
     def _pick_traffic_date(self, label: str, value: tk.StringVar,
                            other: tk.StringVar) -> None:
         """Pick a calendar day or clear one end of the inclusive date range."""
         parent = self.options_win
-        picker = tk.Toplevel(parent)
-        picker.title(f"Select {label.lower()} date")
+        panel = "#FFFFFF"
+        text = "#182433"
+        muted = "#586779"
+        accent = "#195DB0"
+        hover = "#E8F2FF"
+        picker = tk.Toplevel(parent, bg=panel)
+        picker.title("Start date" if label == "From" else "End date")
         picker.transient(parent)
         picker.resizable(False, False)
         picker.bind("<Escape>", lambda _event: picker.destroy())
 
         selected = value.get()
-        reference = selected or other.get() or date.today().isoformat()
+        today = date.today()
+        reference = selected or other.get() or today.isoformat()
         month = date.fromisoformat(reference).replace(day=1)
         limit = date.fromisoformat(other.get()) if other.get() else None
         first = limit if limit and label == "To" else date.min
@@ -417,47 +485,89 @@ class OptionsMixin:
             month = (month + timedelta(days=offset)).replace(day=1)
             draw_month()
 
-        body = ttk.Frame(picker, padding=12)
-        body.pack()
-        previous = ttk.Button(body, text="‹", width=3, command=lambda: move_month(-1))
-        previous.grid(row=0, column=0, sticky="w")
-        heading = ttk.Label(body, anchor="center")
-        heading.grid(row=0, column=1, columnspan=5, sticky="ew")
-        following = ttk.Button(body, text="›", width=3, command=lambda: move_month(1))
-        following.grid(row=0, column=6, sticky="e")
-        for column, weekday in enumerate(calendar.day_abbr):
-            ttk.Label(body, text=weekday, anchor="center").grid(
-                row=1, column=column, sticky="ew", pady=(8, 3))
-            body.columnconfigure(column, minsize=38)
-        for row in range(2, 8):
-            body.rowconfigure(row, minsize=28)
-        clear = self._button(body, "Clear date", lambda: apply_day(""))
-        clear.grid(row=8, column=0, columnspan=3, sticky="w", pady=(8, 0))
-        self._button(body, "Cancel", picker.destroy).grid(
-            row=8, column=4, columnspan=3, sticky="e", pady=(8, 0))
+        body = tk.Frame(picker, bg=panel)
+        body.pack(padx=14, pady=12)
+        normal_font = tkfont.nametofont("TkDefaultFont")
+        heading_font = (normal_font.actual("family"), normal_font.actual("size") + 2, "bold")
+        cell_width = max(38, max(normal_font.measure(day) for day in calendar.day_abbr) + 12)
+        cell_height = max(32, normal_font.metrics("linespace") + 12)
 
-        day_buttons: list[ttk.Button] = []
+        def flat_button(caption, command, *, fill=panel, ink=text, hover_fill=hover) -> tk.Button:
+            button = tk.Button(body, text=caption, command=command, font=normal_font,
+                               bg=fill, fg=ink, activebackground=hover_fill, activeforeground=ink,
+                               disabledforeground="#8793A2", highlightbackground=fill,
+                               highlightcolor=accent, highlightthickness=1,
+                               borderwidth=0, relief="flat", overrelief="flat", padx=4, pady=2)
+
+            def activate_hover(_event) -> None:
+                if button.cget("state") != "disabled":
+                    button.configure(bg=hover_fill, highlightbackground=hover_fill)
+
+            def reset_hover(_event) -> None:
+                if button.cget("state") != "disabled":
+                    button.configure(bg=fill, highlightbackground=fill)
+
+            def invoke(_event) -> str:
+                button.invoke()
+                return "break"
+
+            button.bind("<Enter>", activate_hover)
+            button.bind("<Leave>", reset_hover)
+            button.bind("<Return>", invoke)
+            return button
+
+        previous = flat_button("‹", lambda: move_month(-1), fill="#F3F6FA")
+        previous.grid(row=0, column=0, sticky="nsew", padx=2, pady=2)
+        heading = tk.Label(body, anchor="center", bg=panel, fg=text, font=heading_font)
+        heading.grid(row=0, column=1, columnspan=5, sticky="ew")
+        following = flat_button("›", lambda: move_month(1), fill="#F3F6FA")
+        following.grid(row=0, column=6, sticky="nsew", padx=2, pady=2)
+        body.rowconfigure(0, minsize=cell_height)
+        for column, weekday in enumerate(calendar.day_abbr):
+            tk.Label(body, text=weekday, anchor="center", bg=panel, fg=muted,
+                     font=normal_font).grid(row=1, column=column, sticky="ew", pady=(10, 4))
+            body.columnconfigure(column, minsize=cell_width, uniform="calendar_day")
+
+        divider = tk.Frame(body, bg="#E2E8F0", height=1)
+        clear = flat_button("Clear date", lambda: apply_day(""), ink=accent)
+        if not selected:
+            clear.configure(state="disabled")
+        cancel = flat_button("Cancel", picker.destroy, fill="#F3F6FA")
+
+        day_buttons: list[tk.Button] = []
 
         def draw_month() -> None:
             heading.configure(text=f"{calendar.month_name[month.month]} {month.year}")
-            previous.state(["disabled" if month == date.min else "!disabled"])
-            following.state(["disabled" if month == date.max.replace(day=1) else "!disabled"])
+            previous.configure(state="disabled" if month == date.min else "normal")
+            following.configure(state="disabled" if month == date.max.replace(day=1) else "normal")
             for button in day_buttons:
                 button.destroy()
             day_buttons.clear()
-            for row, week in enumerate(calendar.Calendar().monthdayscalendar(month.year, month.month), 2):
+            weeks = calendar.Calendar().monthdayscalendar(month.year, month.month)
+            for row in range(2, 8):
+                body.rowconfigure(row, minsize=cell_height if row < 2 + len(weeks) else 0)
+            for row, week in enumerate(weeks, 2):
                 for column, day in enumerate(week):
                     if not day:
                         continue
                     current = month.replace(day=day)
                     iso_day = current.isoformat()
-                    button = self._button(body, str(day), lambda day=iso_day: apply_day(day),
-                                          accent=iso_day == selected)
-                    button.configure(width=3)
+                    if iso_day == selected:
+                        fill, ink, hover_fill = accent, panel, "#124A90"
+                    elif current == today:
+                        fill, ink, hover_fill = hover, accent, "#D5E8FF"
+                    else:
+                        fill, ink, hover_fill = panel, text, hover
+                    button = flat_button(str(day), lambda day=iso_day: apply_day(day),
+                                         fill=fill, ink=ink, hover_fill=hover_fill)
                     if current < first or current > last:
-                        button.state(["disabled"])
-                    button.grid(row=row, column=column, sticky="nsew", padx=1, pady=1)
+                        button.configure(state="disabled", bg=panel, highlightbackground=panel)
+                    button.grid(row=row, column=column, sticky="nsew", padx=2, pady=2)
                     day_buttons.append(button)
+            footer = 2 + len(weeks)
+            divider.grid(row=footer, column=0, columnspan=7, sticky="ew", pady=(9, 7))
+            clear.grid(row=footer + 1, column=0, columnspan=3, sticky="w", ipadx=4)
+            cancel.grid(row=footer + 1, column=4, columnspan=3, sticky="e", ipadx=8)
 
         draw_month()
         picker.update_idletasks()
@@ -592,10 +702,15 @@ class OptionsMixin:
         return box
 
     def _select_options_page(self, index: int | None = None) -> None:
-        """Highlight one page in the list on the left and raise its panel."""
-        if index is not None:
-            self.options_page_index = max(
-                0, min(len(OPTIONS_PAGES) - 1, int(index)))
+        """Highlight the active page and switch the contents of the viewport."""
+        if index is not None and index != self.options_page_index:
+            target = max(0, min(len(OPTIONS_PAGES) - 1, int(index)))
+            self.options_pages[OPTIONS_PAGES[self.options_page_index]].grid_remove()
+            self.options_page_index = target
+            self.options_pages[OPTIONS_PAGES[target]].grid(row=0, column=0, sticky="ew")
+            self.options_viewport.yview_moveto(0)
+            self.options_viewport.xview_moveto(0)
+            self.options_viewport.after_idle(self._fit_options_page)
         for position, rows in enumerate(self.options_nav_rows):
             selected = position == self.options_page_index
             # Only the name sits in the box: the dotted rule keeps the panel
@@ -604,7 +719,6 @@ class OptionsMixin:
                 rows[1],
                 fill=LIGHT_SELECT if selected else self.options_bg)
         page = OPTIONS_PAGES[self.options_page_index]
-        self.options_pages[page].tkraise()
         if page == "Traffic":
             self._refresh_traffic()
         elif page == "Profiles":
