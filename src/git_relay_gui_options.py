@@ -1,0 +1,672 @@
+"""The Options dialog: one page per group of settings.
+
+Mixed into :class:`git_relay_gui.RelayGUI`. Every widget here edits the live
+terminal immediately (font size, prompt colour, window grid) and the config is
+only written to disk when the user saves.
+"""
+
+from __future__ import annotations
+
+import os
+from dataclasses import replace
+from pathlib import Path
+
+import tkinter as tk
+from tkinter import colorchooser, filedialog, font as tkfont, ttk
+
+from relay_common import CloneOptions, GitOptions, RelayError, Remote, load_config
+from relay_ops import check
+from relay_ssh import validate_remote
+
+from git_relay_gui_common import (
+    BG,
+    CUSTOM_COLOR_LABEL,
+    DEFAULT_WIN_HEIGHT,
+    DEFAULT_WIN_WIDTH,
+    FG,
+    LIGHT_BG,
+    LIGHT_DIM,
+    LIGHT_ERROR,
+    LIGHT_FG,
+    LIGHT_LIST_BG,
+    LIGHT_OK,
+    LIGHT_SELECT,
+    MAX_COLS,
+    MAX_FONT_SIZE,
+    MAX_ROWS,
+    MIN_FONT_SIZE,
+    OPTIONS_PAGES,
+    PROMPT_COLORS,
+    _msys_to_windows,
+    save_config,
+)
+
+
+class OptionsMixin:
+    """The Options dialog: page list, four forms, and their persistence."""
+
+    # ---------- Options dialog ----------
+    def _build_options(self) -> None:
+        """Build the hidden Options dialog: page list left, page content right."""
+        win = tk.Toplevel(self.root)
+        win.title("git-relay Options")
+        self._set_window_icon(win)
+        style = ttk.Style(win)
+        # Borrow the theme background so the dialog matches native light windows.
+        dialog_bg = style.lookup("TFrame", "background") or LIGHT_BG
+        win.configure(bg=dialog_bg)
+        win.withdraw()
+        win.transient(self.root)
+        win.protocol("WM_DELETE_WINDOW", self._cancel_options)
+        win.columnconfigure(0, weight=1)
+
+        body = ttk.Frame(win, padding=(14, 12))
+        body.grid(row=0, column=0, sticky="nsew")
+        body.columnconfigure(1, weight=1)
+        # Let the page list grow with the dialog: it ends flush with the
+        # bottom row instead of leaving an empty strip under "Window".
+        body.rowconfigure(0, weight=1)
+
+        # Page list on the left, drawn on a canvas in the style of Xshell's
+        # tree: a fine vertical dotted rule with a short dotted stub leading to
+        # each page name, the picked name sitting in a light box.
+        self.options_bg = LIGHT_LIST_BG
+        nav = tk.Frame(body, bg=LIGHT_LIST_BG, takefocus=1,
+                       relief="solid", bd=1, highlightthickness=0)
+        nav.grid(row=0, column=0, sticky="nsew", padx=(0, 16))
+        nav.columnconfigure(0, weight=1)
+        nav.rowconfigure(0, weight=1)
+        self.options_nav = nav
+        nav_font = tkfont.Font(font="TkDefaultFont")
+        row_height = 17
+        nav_top = 6
+        rule_x = 10
+        stub_x = 19
+        text_x = 23
+        widest = max(nav_font.measure(name) for name in OPTIONS_PAGES)
+        canvas = tk.Canvas(
+            nav, bg=LIGHT_LIST_BG, bd=0, highlightthickness=0, takefocus=0,
+            width=text_x + widest + 13,
+            height=nav_top + row_height * len(OPTIONS_PAGES) + 5)
+        canvas.grid(row=0, column=0, sticky="nsew")
+        canvas.configure(cursor="hand2")
+        self.options_nav_canvas = canvas
+        self.options_nav_metrics = (nav_top, row_height)
+        self.options_nav_rows: list[tuple[int, int]] = []
+        first_y = nav_top + row_height // 2
+        last_y = nav_top + row_height * (len(OPTIONS_PAGES) - 1) + row_height // 2
+        # Tk scales dash patterns by the display factor, so dash=(1, 1) comes
+        # out as 3 px blocks here; the dots are drawn one pixel at a time to get
+        # Xshell's fine 1 px guide with a 2 px gap.
+        for y in range(first_y, last_y + 1, 3):
+            canvas.create_line(rule_x, y, rule_x + 1, y, fill=LIGHT_DIM)
+        for index, name in enumerate(OPTIONS_PAGES):
+            y = nav_top + index * row_height + row_height // 2
+            # The corner dot sits exactly on the guide so each row reads as a
+            # small L, the way a tree branch does in Xshell.
+            canvas.create_line(rule_x, y, rule_x + 1, y, fill=LIGHT_DIM)
+            for x in range(rule_x + 3, stub_x + 1, 3):
+                canvas.create_line(x, y, x + 1, y, fill=LIGHT_DIM)
+            box = canvas.create_rectangle(
+                text_x - 4, y - 7, text_x + nav_font.measure(name) + 4, y + 7,
+                fill=LIGHT_LIST_BG, outline="")
+            label = canvas.create_text(text_x, y, text=name, anchor="w",
+                                       fill=LIGHT_FG, font="TkDefaultFont")
+            self.options_nav_rows.append((label, box))
+        canvas.bind("<Button-1>", self._pick_options_page)
+        nav.bind("<Up>", lambda _event: self._select_options_page(
+            max(0, self.options_page_index - 1)))
+        nav.bind("<Down>", lambda _event: self._select_options_page(
+            min(len(OPTIONS_PAGES) - 1, self.options_page_index + 1)))
+        nav.bind("<Home>", lambda _event: self._select_options_page(0))
+        nav.bind("<End>", lambda _event: self._select_options_page(
+            len(OPTIONS_PAGES) - 1))
+
+        # Every page sits in the same cell and is raised on top of the others:
+        # switching pages never changes the dialog's size.
+        holder = ttk.Frame(body)
+        holder.grid(row=0, column=1, sticky="nsew")
+        holder.columnconfigure(0, weight=1)
+        holder.rowconfigure(0, weight=1)
+        self.options_pages: dict[str, ttk.Frame] = {}
+        for name in OPTIONS_PAGES:
+            page = ttk.Frame(holder)
+            page.grid(row=0, column=0, sticky="nsew")
+            page.columnconfigure(0, weight=1)
+            self.options_pages[name] = page
+
+        self._build_options_connection(self.options_pages["Connection"])
+        self._build_options_appearance(self.options_pages["Appearance"])
+        self._build_options_text(self.options_pages["Text"])
+        self._build_options_window(self.options_pages["Window"])
+
+        # Show the result above the buttons: the dialog covers the log,
+        # so anything written there reads as "the click did nothing".
+        self.options_status = ttk.Label(
+            body, text="", anchor="w", foreground=LIGHT_DIM)
+        self.options_status.grid(row=1, column=0, columnspan=2, sticky="ew",
+                                 pady=(10, 0))
+
+        # Bottom row as in Git Bash's Options dialog: About on the left, and
+        # Save (apply and close) / Cancel (discard and close) / Apply (apply,
+        # keep the dialog open) grouped on the right.
+        buttons = ttk.Frame(body)
+        buttons.grid(row=2, column=0, columnspan=2, sticky="ew", pady=(8, 0))
+        self._button(buttons, "About...", self._show_about).pack(side="left")
+        actions = ttk.Frame(buttons)
+        actions.pack(side="right")
+        self._button(actions, "Save", self._save_and_close).pack(
+            side="left", padx=(0, 8))
+        self._button(actions, "Cancel", self._cancel_options).pack(
+            side="left", padx=(0, 8))
+        self.save_button = self._button(
+            actions, "Apply", self._save_settings, accent=True)
+        self.save_button.pack(side="left")
+
+        win.bind("<Escape>", lambda _event: self._cancel_options())
+        self.options_page_index = 0
+        self._select_options_page(0)
+        # Size the dialog to what its controls ask for, then keep it fixed.
+        win.update_idletasks()
+        width = max(720, win.winfo_reqwidth())
+        win.geometry(f"{width}x{win.winfo_reqheight()}")
+        win.resizable(False, False)
+        self.options_win = win
+
+    def _build_options_connection(self, page: ttk.Frame) -> None:
+        """Connection page: relay host, credentials and download directory."""
+        remote = self._section(page, 0, "Remote")
+        # The test button sits beside the Host field: it is about the values
+        # typed in this section, and the bottom row keeps only About, Save,
+        # Cancel and Apply.
+        self.host_entry = self._field(
+            remote, 0, "Host", self.host_var, span=2)
+        self.test_button = self._button(
+            remote, "Test connection", self._test_connection)
+        self.test_button.grid(
+            row=0, column=3, sticky="w", padx=(10, 0), pady=4)
+        # One setting per row: every caption sits in column 0 and its control
+        # starts in column 1, so the form reads top to bottom.
+        self._field(remote, 1, "Port", self.port_var, span=2)
+        self._field(remote, 2, "User", self.user_var, span=2)
+        self.password_entry = self._field(
+            remote, 3, "Password", self.password_var, span=2, show="*")
+        self._check(remote, "Show password", self.show_password_var,
+                    self._toggle_password).grid(
+            row=3, column=3, sticky="w", padx=(10, 0), pady=4)
+        self._field(remote, 4, "Private key", self.key_var, span=2)
+        self._button(remote, "Browse...", self._browse_key).grid(
+            row=4, column=3, sticky="w", padx=(10, 0), pady=4)
+        self._label(remote, "Backend").grid(
+            row=5, column=0, sticky="w", padx=(0, 10), pady=4)
+        self._choice(remote, ("auto", "paramiko", "openssh"),
+                     self.backend_var).grid(
+            row=5, column=1, columnspan=3, sticky="w", pady=4)
+        self._hint(remote, "Password login: prefer paramiko. "
+                           "Key login: auto or openssh.", 6)
+
+        # Clone options other than the download directory (url / dest /
+        # depth / branch / mode) are no longer form fields: cloning is driven
+        # from the terminal with `git-relay clone ...`.
+        local = self._section(page, 1, "Download directory")
+        self._field(local, 0, "Directory", self.dir_var, span=2)
+        self._button(local, "Browse...", self._browse_dir).grid(
+            row=0, column=3, sticky="w", padx=(10, 0), pady=4)
+        # Two lines: one long line made the dialog wider than its controls.
+        self._hint(local, "Without a target directory, git-relay clone downloads to\n"
+                          "<download directory>/<repository name>; empty means the "
+                          "current directory", 1)
+
+    def _build_options_appearance(self, page: ttk.Frame) -> None:
+        """Appearance page: one knob, the prompt colour."""
+        look = self._section(page, 0, "Prompt color")
+        self._label(look, "Prompt color").grid(
+            row=0, column=0, sticky="w", padx=(0, 10), pady=4)
+        self.prompt_color_box = ttk.Combobox(
+            look, textvariable=self.prompt_color_var, state="readonly",
+            width=18,
+            values=[f"{name} {value}" for name, value in PROMPT_COLORS]
+            + [CUSTOM_COLOR_LABEL])
+        self.prompt_color_box.grid(row=0, column=1, sticky="w", pady=4)
+        self.prompt_color_box.bind("<<ComboboxSelected>>",
+                                   self._pick_prompt_color)
+        self.prompt_color_swatch = tk.Label(
+            look, text="    ", bg=self.prompt_color, relief="solid", bd=1)
+        self.prompt_color_swatch.grid(
+            row=0, column=2, sticky="w", padx=(10, 0), pady=4)
+        self._hint(look, "Changes the prompt line, its echo lines and the caret.\n"
+                          "The rest of the terminal keeps the mintty colours.", 1)
+
+    def _build_options_text(self, page: ttk.Frame) -> None:
+        """Text page: terminal font size with a live sample."""
+        fonts = self._section(page, 0, "Font")
+        self._label(fonts, "Size").grid(
+            row=0, column=0, sticky="w", padx=(0, 10), pady=4)
+        self.font_size_box = self._size_spinbox(
+            fonts, self.font_size_var, MIN_FONT_SIZE, MAX_FONT_SIZE,
+            self._pick_font_size)
+        self.font_size_box.grid(row=0, column=1, sticky="w", pady=4)
+        ttk.Label(fonts, text=f"{MIN_FONT_SIZE}-{MAX_FONT_SIZE} pt",
+                  foreground=LIGHT_DIM).grid(
+            row=0, column=2, sticky="w", padx=(10, 0), pady=4)
+        # A black strip so the chosen size is judged on the real background.
+        self.font_preview = tk.Label(
+            fonts, text="Aa Bb Cc 0123  [user@host MINGW64 ~]$ ls -la",
+            bg=BG, fg=FG, anchor="w", padx=10, pady=6, font=self.mono,
+            relief="solid", bd=1)
+        self.font_preview.grid(row=1, column=1, columnspan=3, sticky="ew",
+                               pady=(6, 4))
+        self._hint(fonts, "Applies to the log, the prompt line and the status bar.\n"
+                          "Changes are live; Save or Apply keeps them.", 2)
+
+    def _build_options_window(self, page: ttk.Frame) -> None:
+        """Window page: terminal size in columns and rows of characters."""
+        size = self._section(page, 0, "Terminal size")
+        self._label(size, "Columns").grid(
+            row=0, column=0, sticky="w", padx=(0, 10), pady=4)
+        self.cols_box = self._size_spinbox(
+            size, self.window_cols_var, 0, MAX_COLS, self._pick_window_size)
+        self.cols_box.grid(row=0, column=1, sticky="w", pady=4)
+        self._label(size, "Rows").grid(
+            row=0, column=2, sticky="w", padx=(10, 10), pady=4)
+        self.rows_box = self._size_spinbox(
+            size, self.window_rows_var, 0, MAX_ROWS, self._pick_window_size)
+        self.rows_box.grid(row=0, column=3, sticky="w", pady=4)
+        self._hint(size, "Columns and rows are counted in characters.\n"
+                          f"0 x 0 means the default window "
+                          f"({DEFAULT_WIN_WIDTH} x {DEFAULT_WIN_HEIGHT}).", 1,
+                   span=4)
+
+    def _size_spinbox(self, parent: tk.Widget, variable: tk.StringVar,
+                      minimum: int, maximum: int,
+                      command) -> ttk.Spinbox:
+        """Create a size box that applies on the arrows, Enter and focus loss."""
+        box = ttk.Spinbox(parent, from_=minimum, to=maximum, increment=1,
+                          width=6, textvariable=variable, command=command)
+        box.bind("<Return>", lambda _event: command())
+        box.bind("<FocusOut>", lambda _event: command())
+        return box
+
+    def _select_options_page(self, index: int | None = None) -> None:
+        """Highlight one page in the list on the left and raise its panel."""
+        if index is not None:
+            self.options_page_index = max(
+                0, min(len(OPTIONS_PAGES) - 1, int(index)))
+        for position, rows in enumerate(self.options_nav_rows):
+            selected = position == self.options_page_index
+            # Only the name sits in the box: the dotted rule keeps the panel
+            # colour, exactly as in mintty's own options dialog.
+            self.options_nav_canvas.itemconfigure(
+                rows[1],
+                fill=LIGHT_SELECT if selected else self.options_bg)
+        self.options_pages[OPTIONS_PAGES[self.options_page_index]].tkraise()
+
+    def _pick_options_page(self, event) -> None:
+        """Switch to the page whose row was clicked in the dotted list."""
+        top, row_height = self.options_nav_metrics
+        index = (event.y - top) // row_height
+        if 0 <= index < len(OPTIONS_PAGES):
+            self._select_options_page(int(index))
+            self.options_nav.focus_set()
+
+    def _show_options(self) -> None:
+        """Reveal the hidden Options dialog on the page shown last."""
+        self._set_options_status(self._options_status_hint(), neutral=True)
+        self._select_options_page()
+        self.options_win.deiconify()
+        self.options_win.lift()
+        self.options_win.focus_force()
+        if OPTIONS_PAGES[self.options_page_index] == "Connection":
+            self.host_entry.focus_set()
+        else:
+            self.options_nav.focus_set()
+
+    def _hide_options(self) -> None:
+        """Withdraw the dialog and hand focus back to the command entry."""
+        self.options_win.withdraw()
+        self.cmd_entry.focus_set()
+
+    def _options_status_hint(self) -> str:
+        """Neutral hint shown at the bottom of the Options dialog."""
+        # The config path is left to the About window: here it pushed this
+        # line past the dialog's right edge.
+        return ("Save applies and closes    ·    Apply applies without closing"
+                "    ·    Cancel discards your changes")
+
+    def _set_options_status(self, text: str, error: bool = False,
+                            neutral: bool = False) -> None:
+        """Write a result line inside the dialog (green/red/grey)."""
+        color = LIGHT_DIM if neutral else (LIGHT_ERROR if error else LIGHT_OK)
+        try:
+            self.options_status.configure(text=text, foreground=color)
+        except tk.TclError:
+            pass
+
+    def _cancel_options(self) -> None:
+        """Discard unsaved edits, restore config values, and hide the dialog."""
+        # Discard edits that were never applied: go back to what is in memory.
+        self._fill_fields_from_memory()
+        self._hide_options()
+
+    # ---------- Config and task orchestration ----------
+    def _fill_fields_from_memory(self) -> None:
+        """Push the in-memory config into the Tk variables (startup and cancel)."""
+        self.host_var.set(self.remote.host)
+        self.port_var.set(str(self.remote.port))
+        self.user_var.set(self.remote.user)
+        self.password_var.set(self.remote.password)
+        self.key_var.set(self.remote.key)
+        self.backend_var.set(self.remote.backend)
+        self.depth_var.set(str(self.options.depth))
+        self.branch_var.set(self.options.branch)
+        self.recurse_var.set(self.options.recurse_submodules)
+        self.mode_var.set(self.git.mode)
+        self._apply_prompt_color(self.config_prompt_color)
+        self._apply_font_size(self.config_font_size)
+        self._apply_window_size(self.config_window_cols,
+                                self.config_window_rows)
+        self._sync_size_vars()
+        # A Linux-only value such as "/root" (the CLI default) is unusable
+        # here; show it as empty rather than fail validation on every save.
+        configured_dir = Path(self.options.download_dir or "").expanduser()
+        usable_dir = bool(configured_dir) and configured_dir.is_absolute()
+        self.dir_var.set(
+            str(configured_dir) if usable_dir and self.options.download_dir
+            else "")
+        self._refresh_prompt()
+
+    def _apply_config(self) -> None:
+        """Fill the fields from memory and report which config file is loaded."""
+        self._fill_fields_from_memory()
+        if self.remote.host and self.remote.user:
+            self.status_var.set(f"loaded {self.config_path}")
+
+    def _color_label(self, color: str) -> str:
+        """Name a prompt colour: preset name plus hex, or Custom plus hex."""
+        for name, value in PROMPT_COLORS:
+            if value.lower() == color.lower():
+                return f"{name} {value}"
+        return f"{CUSTOM_COLOR_LABEL} {color}"
+
+    def _apply_prompt_color(self, color: str) -> None:
+        """Paint the prompt line, its log tag and the caret in one colour."""
+        self.prompt_color = color
+        self.prompt_color_var.set(self._color_label(color))
+        for widget in (getattr(self, "prompt_label", None),
+                       getattr(self, "prompt_color_swatch", None)):
+            if widget is None:
+                continue
+            try:
+                if widget is self.prompt_label:
+                    widget.configure(fg=color)
+                else:
+                    widget.configure(bg=color)
+            except tk.TclError:
+                pass
+        try:
+            self.cmd_entry.configure(insertbackground=color)
+            self.log_text.tag_configure("prompt", foreground=color)
+        except tk.TclError:
+            pass
+
+    def _apply_font_size(self, size: int) -> None:
+        """Rebuild the terminal fonts at size and repaint every widget using them."""
+        self.font_size = max(MIN_FONT_SIZE, min(MAX_FONT_SIZE, int(size)))
+        self._setup_fonts()
+        for widget, font in (
+            (getattr(self, "title_label", None), self.mono_big),
+            (getattr(self, "version_label", None), self.mono_small),
+            (getattr(self, "window_buttons_label", None), self.mono_small),
+            (getattr(self, "log_text", None), self.mono_small),
+            (getattr(self, "prompt_label", None), self.mono),
+            (getattr(self, "cmd_entry", None), self.mono),
+            (getattr(self, "status_label", None), self.mono_small),
+            (getattr(self, "status_hint_label", None), self.mono_small),
+            (getattr(self, "font_preview", None), self.mono),
+        ):
+            if widget is None:
+                continue
+            try:
+                widget.configure(font=font)
+            except tk.TclError:
+                pass
+        # Re-derive the window from the character grid, but never reset a
+        # window the user resized by hand (cols/rows 0 means automatic).
+        if self.window_cols > 0 and self.window_rows > 0:
+            self._apply_window_size(self.window_cols, self.window_rows)
+
+    def _apply_window_size(self, cols: int, rows: int) -> None:
+        """Resize the terminal window from columns and rows of characters.
+
+        A zero pair means "automatic": the window gets the default size and the
+        text widget no longer asks for a particular column count.
+        """
+        self.window_cols, self.window_rows = cols, rows
+        try:
+            if cols > 0 and rows > 0:
+                self.log_text.configure(width=cols, height=rows)
+                self.root.update_idletasks()
+                min_w, min_h = self.root.minsize()
+                # The text widget's request leaves out its own padding, the
+                # scrollbar and the frame margins, so a column or two would
+                # wrap. The extra margins make the column count honest.
+                width = max(self.root.winfo_reqwidth() + 60, min_w)
+                height = max(self.root.winfo_reqheight() + 24, min_h)
+                self.root.geometry(f"{width}x{height}")
+            else:
+                # 1x1 removes the old request so the default geometry wins.
+                self.log_text.configure(width=1, height=1)
+                self.root.geometry(f"{DEFAULT_WIN_WIDTH}x{DEFAULT_WIN_HEIGHT}")
+        except tk.TclError:
+            pass
+
+    def _sync_size_vars(self) -> None:
+        """Push the live size settings back into the dialog's spin boxes."""
+        self.font_size_var.set(str(self.font_size))
+        self.window_cols_var.set(str(self.window_cols))
+        self.window_rows_var.set(str(self.window_rows))
+
+    def _pick_font_size(self, event=None) -> None:
+        """Apply the font size picked in the Text page straight away."""
+        try:
+            size = int(self.font_size_var.get().strip())
+        except ValueError:
+            self.font_size_var.set(str(self.font_size))
+            return
+        size = max(MIN_FONT_SIZE, min(MAX_FONT_SIZE, size))
+        self.font_size_var.set(str(size))
+        if size != self.font_size:
+            self._apply_font_size(size)
+
+    def _pick_window_size(self, event=None) -> None:
+        """Apply the columns/rows picked in the Window page (0 = automatic)."""
+        try:
+            cols = int(self.window_cols_var.get().strip())
+            rows = int(self.window_rows_var.get().strip())
+        except ValueError:
+            self._sync_size_vars()
+            return
+        cols = max(0, min(MAX_COLS, cols))
+        rows = max(0, min(MAX_ROWS, rows))
+        if (cols == 0) != (rows == 0):
+            # Half a size cannot be honoured; treat it as automatic.
+            cols = rows = 0
+        self.window_cols_var.set(str(cols))
+        self.window_rows_var.set(str(rows))
+        if (cols, rows) != (self.window_cols, self.window_rows):
+            self._apply_window_size(cols, rows)
+
+    def _pick_prompt_color(self, event=None) -> None:
+        """Apply the colour chosen in the Options drop-down."""
+        choice = self.prompt_color_var.get()
+        if choice == CUSTOM_COLOR_LABEL or choice.startswith(
+                CUSTOM_COLOR_LABEL + " "):
+            _rgb, picked = colorchooser.askcolor(
+                color=self.prompt_color, parent=self.options_win,
+                title="Prompt color")
+            if picked:
+                self._apply_prompt_color(picked.upper())
+            else:
+                # Cancelled: put the previous choice back in the box.
+                self.prompt_color_var.set(self._color_label(self.prompt_color))
+            return
+        for name, value in PROMPT_COLORS:
+            if choice.startswith(name + " "):
+                self._apply_prompt_color(value)
+                return
+
+    def _toggle_password(self) -> None:
+        """Show or mask the password entry."""
+        self.password_entry.configure(
+            show="" if self.show_password_var.get() else "*")
+
+    def _browse_key(self) -> None:
+        """Let the user pick a private key file."""
+        initial = Path.home() / ".ssh"
+        path = filedialog.askopenfilename(
+            title="Select SSH private key", parent=self.options_win,
+            initialdir=str(initial) if initial.is_dir() else str(Path.home()))
+        if path:
+            self.key_var.set(path)
+
+    def _browse_dir(self) -> None:
+        """Let the user pick the directory clones are saved under."""
+        initial = Path(self.options.download_dir or "").expanduser()
+        path = filedialog.askdirectory(
+            title="Select download directory", parent=self.options_win,
+            initialdir=(str(initial) if initial.is_dir()
+                        else str(Path.home())))
+        if path:
+            self.dir_var.set(os.path.normpath(path))
+
+    def _default_clone_base(self) -> Path:
+        """Pick where a clone without an explicit dest lands.
+
+        clone.download_dir is usually "/root" on the Linux CLI; on Windows
+        that would resolve under the current drive root, so only configured
+        paths that are absolute on Windows are honoured. Everything else
+        falls back to the current directory, matching Git Bash's feel. The
+        configured directory is created when missing, because the finished
+        clone is renamed into place under it.
+        """
+        configured = (self.options.download_dir or "").strip()
+        if configured:
+            candidate = Path(configured).expanduser()
+            if os.name != "nt" or candidate.is_absolute():
+                try:
+                    candidate.mkdir(parents=True, exist_ok=True)
+                except OSError as exc:
+                    raise RelayError(f"cannot create the download directory {candidate}: {exc}")
+                return candidate
+        return self.cwd
+
+    def _remote_from_fields(self) -> Remote:
+        """Validate Remote fields, raising RelayError on bad input."""
+        try:
+            port = int(self.port_var.get().strip())
+        except ValueError:
+            raise RelayError("port must be an integer")
+        remote = Remote(
+            host=self.host_var.get().strip(),
+            user=self.user_var.get().strip(),
+            port=port,
+            password=self.password_var.get(),
+            key=self.key_var.get().strip(),
+            backend=self.backend_var.get() or "auto",
+        )
+        validate_remote(remote)
+        return remote
+
+    def _options_from_fields(self) -> CloneOptions:
+        """Validate clone fields, raising RelayError on bad input."""
+        try:
+            depth = int(self.depth_var.get().strip())
+        except ValueError:
+            raise RelayError("clone depth must be an integer")
+        if depth < 0:
+            raise RelayError("clone depth cannot be negative")
+        download_dir = self.dir_var.get().strip()
+        if download_dir:
+            target = Path(download_dir).expanduser()
+            if not target.is_absolute():
+                raise RelayError(
+                    f"the download directory must be an absolute path: {download_dir}")
+            download_dir = str(target)
+        return replace(
+            self.options,
+            depth=depth,
+            branch=self.branch_var.get().strip(),
+            recurse_submodules=bool(self.recurse_var.get()),
+            download_dir=download_dir,
+        )
+
+    def _git_from_fields(self) -> GitOptions:
+        """Return GitOptions carrying the mode selected in the dialog."""
+        return replace(self.git, mode=self.mode_var.get() or "relay")
+
+    def _save_settings(self) -> bool:
+        """Validate and persist the config, leaving the password out; True on success."""
+        try:
+            remote = self._remote_from_fields()
+            options = self._options_from_fields()
+            git = self._git_from_fields()
+            # The password is never persisted: it lives in memory or in
+            # GIT_RELAY_PASSWORD.
+            save_config(self.config_path, remote, options, git,
+                        self.prompt_color, self.font_size,
+                        self.window_cols, self.window_rows)
+        except Exception as exc:
+            self._set_options_status(f"Save failed: {exc}", error=True)
+            self._error(f"cannot save the settings: {exc}")
+            return False
+        # Publish to memory as well: on Close, _fill_fields_from_memory would
+        # otherwise write the old values back and the edit would look unsaved.
+        self.remote, self.options, self.git = remote, options, git
+        self.config_prompt_color = self.prompt_color
+        self.config_font_size = self.font_size
+        self.config_window_cols = self.window_cols
+        self.config_window_rows = self.window_rows
+        self._refresh_prompt()
+        self._set_options_status(f"Saved to {self.config_path}")
+        self._append(f"[gui] settings saved (password not stored): {self.config_path}\n")
+        self.status_var.set("settings saved; the password is not written to disk")
+        return True
+
+    def _save_and_close(self) -> None:
+        """Save button: apply the settings and close the dialog when that worked."""
+        if self._save_settings():
+            self._hide_options()
+
+    def _test_connection(self) -> None:
+        """Validate the fields, then run the connection check as a background task."""
+        try:
+            remote = self._remote_from_fields()
+        except RelayError as exc:
+            # The Options dialog covers the terminal, so the log alone would
+            # read as "the click did nothing": say it in a popup as well.
+            self._error(f"invalid settings: {exc}")
+            self._popup("Test connection failed", f"Invalid settings: {exc}", error=True)
+            return
+        target = f"{remote.user}@{remote.host}:{remote.port}"
+
+        def action() -> None:
+            """Run check and turn a non-zero exit into a RelayError."""
+            if check(remote, self.verbose) != 0:
+                raise RelayError(f"cannot connect to {target}")
+
+        self._start_task("Test connection", action, "connection check passed",
+                         notify=True, success_message=f"Connected to {target}")
+
+    def _load_config_from(self, path_text: str) -> bool:
+        """Switch to another config file, reporting failures in the terminal."""
+        path = Path(_msys_to_windows(path_text)).expanduser()
+        try:
+            remote, options, git = load_config(path)
+        except (RelayError, OSError) as exc:
+            self._error(f"failed to read the config: {exc}")
+            return False
+        self.remote, self.options, self.git = remote, options, git
+        self.config_path = path
+        self._apply_config()
+        self._append(f"[git-relay] switched to config file: {path}\n")
+        return True

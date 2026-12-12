@@ -10,7 +10,9 @@ src/
 ├── toml_parse.py            TOML 读取，标准库 tomllib，缺失时退回 tomli
 ├── git_relay.py             命令行入口：参数解析、子命令分发
 ├── relay_history.py         history 子命令的落盘记录
-├── git_relay_gui.py         Tk 终端窗口
+├── git_relay_gui.py         Tk 终端窗口：主窗口、命令执行、后台任务
+├── git_relay_gui_common.py  界面公共层：配色/字体、控件工厂、配置读写、About 与弹窗
+├── git_relay_gui_options.py Options 对话框：四个设置页与保存
 └── git_relay_gui_launcher.py 无控制台入口；启动失败写日志并弹框
 ```
 
@@ -24,7 +26,9 @@ src/
 | `toml_parse.py` | TOML 读取，标准库 `tomllib`，缺失时退回 `tomli` |
 | `git_relay.py` | 命令行入口：参数解析、子命令分发（`clone` / `submodules` / `fetch` / `pull` / `push` / `check` / `history` / `config` / `gui`） |
 | `relay_history.py` | `history` 子命令的落盘记录 |
-| `git_relay_gui.py` | Tk 终端窗口：右键 Options、内置命令、其余输入交本机 Git Bash |
+| `git_relay_gui.py` | Tk 终端窗口：右键菜单、内置命令、其余输入交本机 Git Bash |
+| `git_relay_gui_common.py` | 界面公共层：配色、控件工厂、配置读写、About 与提示弹窗 |
+| `git_relay_gui_options.py` | Options 对话框：页面导航、Connection/Appearance/Text/Window 四页与保存 |
 | `git_relay_gui_launcher.py` | 无控制台入口；启动失败写 `git-relay-error.log` 并弹框 |
 
 ## 怎么跑

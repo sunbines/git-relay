@@ -7,7 +7,8 @@ from PyInstaller.utils.hooks import collect_data_files, collect_submodules
 ROOT = Path(SPECPATH).resolve().parent
 SRC = ROOT / "src"
 
-hiddenimports = ["git_relay_gui", "relay_history"]
+hiddenimports = ["git_relay_gui", "git_relay_gui_common",
+                 "git_relay_gui_options", "relay_history"]
 datas = []
 
 # 图标：一份嵌进 exe 资源（资源管理器/任务栏），一份作为数据文件随包携带，

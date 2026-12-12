@@ -92,7 +92,9 @@ src/
 ├── toml_parse.py      TOML 读取（tomllib / tomli 兼容层）
 ├── git_relay.py       命令行入口：参数解析、子命令分发
 ├── relay_history.py   命令历史记录
-├── git_relay_gui.py   Tk 终端窗口
+├── git_relay_gui.py   Tk 终端窗口：主窗口、命令执行、后台任务
+├── git_relay_gui_common.py   界面公共层：配色/字体、控件工厂、配置读写、About 与弹窗
+├── git_relay_gui_options.py  Options 对话框：四个设置页与保存
 └── git_relay_gui_launcher.py 无控制台入口，启动失败写日志并弹框
 ```
 
@@ -106,7 +108,9 @@ src/
 | `src/relay_ssh.py` | SSH 后端、stderr 进度转发、上传/下载与速度统计 |
 | `src/relay_ops.py` | 远端命令构建、clone、子模块、fetch/pull/push、环境检查 |
 | `src/toml_parse.py` | TOML 解析（标准库 `tomllib`，缺失时退回 `tomli`） |
-| `src/git_relay_gui.py` | Tk 图形界面 |
+| `src/git_relay_gui.py` | Tk 终端窗口：主窗口、菜单、内置命令与后台任务 |
+| `src/git_relay_gui_common.py` | 界面公共层：配色、控件工厂、配置读写、About 与提示弹窗 |
+| `src/git_relay_gui_options.py` | Options 对话框：页面导航与四个设置页 |
 | `src/git_relay_gui_launcher.py` | 图形版打包入口 |
 
 ## 限制
