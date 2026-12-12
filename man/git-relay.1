@@ -7,10 +7,12 @@ git-relay \- clone and synchronize Git repositories through an SSH relay
 .I command
 .RI [ arguments ]
 .SH DESCRIPTION
-The relay host accesses the upstream Git server. For a clone it sends an
-archive back over SSH. The client validates and extracts it, then checks out
-the repository locally. For existing repositories, relay-mode synchronization
-uses Git bundles and a remote mirror. Only pull and push change a branch.
+The relay host accesses the upstream Git server. For a clone it returns an
+archive over SSH. The client validates the archive paths, extracts into a
+staging directory, and checks out the repository locally. Relay-mode
+synchronization uses Git bundles and a remote mirror. Fetch updates tracking
+references. Pull fast-forwards the checked-out local branch. Push updates the
+upstream branch.
 .SH GLOBAL OPTIONS
 Put these options before the command.
 .TP
@@ -61,10 +63,17 @@ option uses
 .BI \-\-branch " NAME"
 Clone the specified branch or tag. Without an explicit choice, an
 interactive prompt waits up to ten seconds for the first input and accepts an
-empty answer. Non-interactive invocations immediately use the configured
-default or the upstream default. Set
+empty answer. When the wait expires or the answer is empty, Git uses the
+upstream default unless
 .B GIT_RELAY_BRANCH
-to supply an invocation-wide default.
+supplies a branch. A non-interactive invocation uses the same default
+immediately.
+.TP
+.B \-\-select-branch
+List upstream branches through the relay before the CLI prompt. The Windows
+terminal opens a branch picker. An explicit
+.B \-\-branch
+skips the selection step.
 .TP
 .B \-\-recurse-submodules
 Initialize submodules on the relay and include them in the returned
@@ -83,6 +92,29 @@ Use
 .B \-\-dry-run
 to preview the operation.
 .TP
+.B \-\-safe-replace
+Replace an existing destination after transfer and checkout succeed. The old
+directory is moved aside during publication. If publication fails, the client
+attempts to restore it and reports the backup path when restoration fails.
+This option has the same destination protections as
+.B \-\-force
+and is mutually exclusive with it.
+.TP
+.BR \-\-lfs ", " \-\-no-lfs
+Enable or disable fetching the checked-out commit's Git LFS objects on the
+relay. The client materializes the files from the returned objects. Both hosts
+need Git LFS. The default follows
+.BR clone.lfs ,
+which is disabled by default. This option applies to cloning, and enabling it
+is incompatible with recursive submodule cloning.
+.TP
+.BI \-\-sparse " DIR"
+Check out DIR using Git's cone mode. Repeat the option for additional
+directories. Git also checks out the files included by the cone rules, such as
+root-level files. The Git history still transfers according to
+.BR \-\-depth .
+Sparse checkout cannot be combined with recursive submodule cloning.
+.TP
 .BR \-\-cache ", " \-\-no-cache
 Enable or disable reuse of the relay's bare mirror for full-history clones
 without recursive submodules. The relay refreshes the mirror from upstream
@@ -93,12 +125,20 @@ which is disabled unless enabled in configuration.
 .BR \-\-resume ", " \-\-no-resume
 Enable or disable resumable archive transfer. Rerun the same clone command
 after a disconnect to resume from the stored byte offset. The client checks
-archive size and SHA-256 before extraction. The default follows
+archive size and SHA-256 before extraction. Partial data is stored in the
+client's state directory. An expired remote archive starts a new transfer.
+The default follows
 .BR clone.resume .
 .TP
 .B \-\-dry-run
 Show the remote script and local destination without connecting or deleting
 the destination.
+.SH BRANCHES
+.B git-relay branches
+.I URL
+.PP
+Print available branch names, one per line. The query uses the relay's
+upstream credentials and does not download repository objects.
 .SH SUBMODULES
 .B git-relay submodules
 .RI [ DEST ]
@@ -120,17 +160,21 @@ prints the action without connecting.
 .RI [ DEST ]
 .RI [ options ]
 .PP
-Fetch updates remote-tracking references and tags. Pull fetches and
+An unrestricted relay fetch updates remote-tracking references and tags. Pull fetches and
 fast-forwards the checked-out branch, and fails on divergence. Push sends
 the selected local branch upstream. An omitted DEST uses
 .B git.repo_dir
-when configured, otherwise it uses the current directory.
+when configured, otherwise it uses the current directory. An explicit relative
+path that does not exist is also looked up under
+.BR clone.download_dir .
 .TP
 .BI \-\-branch " NAME"
-For pull, select the upstream branch to merge into the checked-out branch.
-For push, select the local branch to send. With no argument, pull uses the
-configured upstream or the current branch name and push uses the current
-branch. Fetch accepts the option and fetches the configured remote refs.
+For fetch, update only the named branch's remote-tracking reference. Other
+tracking references and tags stay in place. For direct pull, merge the named
+remote branch into the checked-out branch. Relay pull prefers the configured
+upstream if it belongs to the selected remote. Otherwise it uses the specified
+branch, or the current branch name when omitted. For push, select the local
+branch to send. The default is the checked-out branch.
 .TP
 .BI \-\-remote " NAME"
 Select the local remote name. The default is
@@ -149,6 +193,41 @@ relay. Direct mode uses the local Git client to connect to the upstream.
 .B \-\-dry-run
 Show commands without performing network synchronization. The local work
 tree is still inspected and a push may build a temporary local bundle.
+.SH CONNECTION CHECK
+.B git-relay check
+.RB [ \-\-repo
+.IR URL ]
+.PP
+Check local dependencies and SSH authentication. Report the relay's Git and
+archive tools and available space for temporary files and caches. Enabling
+resumable clones or LFS in the selected configuration adds checks for their
+dependencies.
+.TP
+.BI \-\-repo " URL"
+Query upstream references using the relay's credentials to test read access.
+This check does not clone the repository or validate push permissions.
+.SH RELAY CACHE
+.B git-relay cache list
+.br
+.B git-relay cache prune
+.RB [ \-\-older-than
+.IR DAYS ]
+.RB [ \-\-dry-run ]
+.PP
+.B list
+shows managed mirrors and resumable archives with their names, sizes in bytes,
+and modification times.
+.B prune
+removes eligible entries based on modification age. Both skip entries whose
+maintenance locks are held.
+.TP
+.BI \-\-older-than " DAYS"
+Set the minimum age for pruning. Use a positive number of days. The default is
+30. Resumable archives must also be at least two days old.
+.TP
+.B \-\-dry-run
+List the entries that would be removed without deleting them. This option
+still connects to the relay to inspect its cache.
 .SH OTHER COMMANDS
 .TP
 .BR fetch-all " [\-\-dry-run]"
@@ -160,9 +239,6 @@ remaining fetches. Use
 .B \-\-dry-run
 to preview them.
 .TP
-.B check
-Check local dependencies, SSH authentication, and tools on the relay.
-.TP
 .B config
 Print the effective operational settings as TOML with the password omitted.
 When updating the current configuration from this output, write it to a
@@ -173,51 +249,114 @@ List the available named TOML profiles next to the base configuration.
 .TP
 .B gui
 Open the terminal-style interface. Requires Tk and a graphical session.
+Use Ctrl+O or the title bar context menu to open Options. The Traffic page
+supports date selection, repository grouping, and CSV export. Ctrl+C copies
+selected text or interrupts a running command. A completed upstream push
+cannot be undone by cancelling the client task.
+.SH HISTORY
+.B git-relay history
+.RI [ COUNT ]
+.RB [ \-\-limit
+.IR N ]
+.RB [ \-\-detail ]
+.RB [ \-\-all ]
+.RB [ \-\-path ]
+.RB [ \-\-clear ]
+.PP
+By default the command prints one command line per record, newest first,
+with a limit of 20 entries.
 .TP
-.BR history " [COUNT] [\-n N] [\-\-detail] [\-\-all] [\-\-path] [\-\-clear]"
-List the command lines, newest first. The default limit is 20.
 .BR \-\-detail ", " \-\-details
-show an aligned table with timestamps, transfer sizes and average speeds,
-plus the recorded outcome, duration, relay, and retry count when available.
-.B COUNT
-or
-.BR \-n ", " \-\-limit
-selects a limit. COUNT takes precedence if both are specified.
-.B \-\-all
-or a limit of 0 displays all saved entries.
-.B \-\-path
-prints the file path instead of listing commands.
-.B \-\-clear
-deletes the stored history.
+Show one aligned header and a row per entry. Downloaded and Returned show
+the payload size and average speed. Uploaded appears when upload measurements
+are available. The table also includes the timestamp and any recorded result,
+duration, relay address, and retry count. Missing transfer data is shown as a
+dash. A measured size without timing is shown with an average speed of n/a.
 .TP
-.BR traffic " [\-\-month MONTH | [\-\-from DAY] [\-\-to DAY]]"
-Show downloaded Git pack bytes and returned archive or bundle bytes by relay
-address. With no filter, display all-time totals.
-.B \-\-month
-accepts YYYY-MM,
-.BR current ,
-or
-.BR previous .
-.B \-\-from
+.BR COUNT ", " \-n ", " \-\-limit
+Choose how many commands to display. The positional COUNT takes precedence
+over the limit option.
+.TP
+.B \-\-all
+Show every saved entry. A count or limit of 0 also shows all entries.
+.TP
+.B \-\-path
+Print the history file path.
+.TP
+.B \-\-clear
+Delete the stored history.
+.SH TRAFFIC
+.B git-relay traffic
+.RI [ date-filter ]
+.RB [ \-\-by-repo ]
+.RB [ \-\-csv ]
+.PP
+Show all-time payload totals grouped by relay address when no date filter is
+given. The table scales sizes to binary units. Direct-mode Git transfers and
+SSH protocol overhead are outside these counters.
+.TP
+.B Downloaded
+Git pack bytes received by the relay from upstream, plus LFS object bytes
+retained in the archive when cloning with LFS enabled.
+.TP
+.B Returned
+Archive or bundle bytes received by the client from the relay.
+.TP
+.B Uploaded
+Push bundle bytes written by the client to the relay. The relay's push to the
+upstream server is outside this counter.
+.TP
+.BI \-\-month " MONTH"
+Use YYYY-MM, current, or previous. A month filter cannot be combined with a
+date range.
+.TP
+.BI \-\-from " DAY"
+Start the range on this inclusive local date, using YYYY-MM-DD.
+.TP
+.BI \-\-to " DAY"
+End the range on this inclusive local date, using YYYY-MM-DD. Either boundary
+may be omitted.
+.TP
+.B \-\-by-repo
+Group by repository within each relay address. Repository totals and uploads
+cover transfers recorded after their respective counters were introduced.
+Existing lifetime data remains available in the per-relay view. Date filters
+only include transfers with a stored daily record.
+.TP
+.B \-\-csv
+Write CSV to standard output with raw byte counts. The columns are
+.BR relay_host ,
+.BR repository ,
+.BR downloaded_bytes ,
+.BR returned_bytes ,
 and
-.B \-\-to
-select inclusive local-calendar dates in YYYY-MM-DD form. Monthly figures
-include only data recorded after daily accounting became available.
+.BR uploaded_bytes .
 .SH CONFIGURATION
 Command options override applicable configuration values. Environment
 overrides take precedence over the corresponding file entries.
 .TP
 .B [remote]
-.B host, user, port, key, ssh_backend
-select the relay and SSH credentials. The user defaults to root and the port
-defaults to 22.
+.B host, user, port, password, key, ssh_backend
+select the relay and SSH credentials. Supply a host before using the relay.
+The user defaults to root, the port to 22, and the backend to auto.
 .B traffic_budget_bytes
 is a local monthly reminder threshold for the sum of downloaded, returned and
 uploaded payload bytes, with alerts at 80 and 100 percent. Use 0 to disable it.
+These are client-side payload totals. They can differ from service-provider
+network accounting.
 .TP
 .B [clone]
-.B depth, jobs, recurse_submodules, remote_git, download_dir, cache, resume
+.B depth, jobs, recurse_submodules, remote_git, download_dir, cache, resume, lfs
 set clone defaults.
+.B depth
+defaults to 0 for full history,
+.B jobs
+to 4, and
+.B remote_git
+to git.
+.B download_dir
+defaults to /root in the CLI. Cache, resume, LFS, and recursive submodules
+default to false.
 .B resume_max_bytes
 caps retained remote resume archives and defaults to 5 GiB. An interrupted
 archive expires after approximately 48 hours. Cache and resume require
@@ -231,12 +370,34 @@ defaults to relay.
 .B remote
 defaults to origin.
 .B cache_dir
-sets the relay-side mirror and archive directory.
+sets the relay-side mirror and archive directory. If omitted, the relay's
+.B GIT_RELAY_CACHE_DIR
+or its
+.I ~/.cache/git-relay
+is used.
 .B repo_dir
 sets the default local work tree for synchronization.
 .B repositories
 is a TOML array of paths for batch fetch. Configured relative repository
 paths are interpreted relative to the selected configuration file.
+.TP
+.B [ui]
+Set Windows terminal preferences such as
+.BR prompt_color ,
+.BR font_size ,
+.BR columns ,
+.BR rows ,
+.BR window_opacity ,
+.BR right_click_copy_paste ,
+and
+.BR force_clone .
+Use a hexadecimal color in #RRGGBB format. The font size is 8 to 20 points
+and defaults to 11. The opacity is 25 to 100 percent and defaults to 100.
+Set both columns and rows to 0 for automatic sizing. With right-click copy
+and paste enabled, use the title bar or Shift+right-click for the menu.
+.BR force_clone ,
+which is off by default, enables deletion of an existing destination before
+cloning from the GUI.
 .SH ENVIRONMENT
 .TP
 .BR GIT_RELAY_HOST ", " GIT_RELAY_USER ", " GIT_RELAY_PORT ", " GIT_RELAY_KEY
@@ -256,80 +417,69 @@ Override the corresponding keys in the [git] section.
 .TP
 .BR GIT_RELAY_HISTORY ", " GIT_RELAY_TRAFFIC
 Override the local history file and traffic database paths.
+.TP
+.B GIT_RELAY_CACHE_DIR
+On the relay, choose the default cache directory when git.cache_dir is empty.
 .SH FILES
 .TP
 .I /etc/git-relay/git-relay.toml
 Default Linux configuration file.
+.TP
+.I %APPDATA%\egit-relay\egit-relay.toml
+Default Windows GUI configuration file.
 .TP
 .I ~/.local/state/git-relay/history
 Command history under the default Linux state directory.
 .TP
 .I ~/.local/state/git-relay/traffic.sqlite3
 Relay traffic accounting database. XDG_STATE_HOME overrides the default
-state directory on Linux.
+state directory on Linux. Windows uses %LOCALAPPDATA%\egit-relay for
+history, traffic, and partial transfers.
+.TP
+.I ~/.local/state/git-relay/transfers/
+Client-side partial clone archives and resume identifiers.
 .SH EXAMPLES
+.SS Clone and synchronize
 .nf
-git-relay check
+git-relay check \-\-repo https://example.org/team/app.git
+git-relay branches https://example.org/team/app.git
 git-relay clone \-\-branch main \-\-depth 1 https://example.org/team/app.git app
-git-relay clone \-\-cache \-\-resume https://example.org/team/app.git app
-git-relay clone \-\-force \-\-dry-run https://example.org/team/app.git app
+git-relay clone \-\-safe-replace \-\-resume https://example.org/team/app.git app
+git-relay clone \-\-lfs \-\-sparse src https://example.org/team/app.git app
 git-relay submodules app \-\-jobs 8
+git-relay fetch app \-\-branch release
 git-relay pull app \-\-branch main \-\-remote origin
 git-relay push app \-\-mode direct \-\-branch release
 git-relay \-\-profile office fetch-all \-\-dry-run
-git-relay history \-n 100
-git-relay history \-\-details
+.fi
+.SS Inspect history, traffic, and cache
+.nf
+git-relay history
+git-relay history \-\-details \-n 20
+git-relay traffic \-\-month current \-\-by-repo \-\-csv > traffic.csv
 git-relay traffic \-\-from 2026-12-01 \-\-to 2026-12-15
+git-relay cache list
+git-relay cache prune \-\-older-than 30 \-\-dry-run
+.fi
+.SS Configuration example
+.nf
+[remote]
+host = "relay.example.org"
+user = "git"
+traffic_budget_bytes = 53687091200
+
+[clone]
+resume = true
+download_dir = "~/src"
+
+[git]
+repo_dir = "~/src/app"
+repositories = ["~/src/app", "~/src/tools"]
 .fi
 .SH EXIT STATUS
 0 indicates successful execution, 1 indicates an operational error,
 2 indicates invalid arguments, and 130 indicates interruption by Ctrl+C.
 The check command reports connectivity and dependency checks in its output.
-.SH EXTENDED OPERATIONS
-.TP
-.B git-relay branches URL
-List branch names using the relay's upstream credentials.
-.TP
-.BR git-relay " check --repo URL"
-Check repository read access as well as the relay tools and free disk space.
-The configured resume and LFS settings enable their dependency checks.
-.TP
-.BR git-relay " cache list"
-List managed mirrors and resumable archives with byte sizes and modification times.
-.TP
-.BR git-relay " cache prune [--older-than DAYS] [--dry-run]"
-Remove managed entries older than DAYS (default 30). Resumable archives must
-also be at least two days old. The dry run lists eligible entries.
-.TP
-.B --safe-replace
-Clone to a staging directory and replace the old work tree once checkout succeeds.
-Use it in place of the destructive
-.BR --force .
-.TP
-.B --select-branch
-List upstream branches before choosing one. In the GUI a branch picker opens.
-.TP
-.BR --lfs ", " --no-lfs
-Use Git LFS on the relay and client to transfer and check out the selected
-commit's LFS objects. It requires Git LFS on both hosts. Use --no-lfs to
-override an enabled configuration setting.
-.TP
-.BI --sparse " DIR"
-Limit the local cone-mode checkout to the named directories. Repeat the option
-for additional directories. The Git history is still fetched. Neither sparse
-checkout nor the LFS option can be combined with recursive submodule cloning.
-.TP
-.BR git-relay " fetch DEST --branch NAME"
-Fetch and update only the named remote-tracking branch. The selected branch
-fetch leaves the other tracking branches and tags in place.
-.TP
-.BR git-relay " traffic [--by-repo] [--csv]"
-Show downloaded, returned and uploaded payload. Group by repository with
-.B --by-repo
-or export raw byte counts with
-.BR --csv .
-Historical data recorded before repository and upload accounting remains
-available in the original per-relay totals.
 .SH SEE ALSO
 .BR git (1),
 .BR git-clone (1),
