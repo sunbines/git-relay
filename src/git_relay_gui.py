@@ -19,6 +19,7 @@ import subprocess
 import sys
 import threading
 import time
+import unicodedata
 from dataclasses import replace
 from pathlib import Path
 
@@ -61,6 +62,11 @@ from git_relay_gui_common import (
     default_config_path,
 )
 from git_relay_gui_options import OptionsMixin
+
+
+# How long a command must run before the prompt line dims. Shorter commands
+# finish first, so they never cause a visible flicker.
+BUSY_DELAY = 0.35
 
 
 def _split_args(line: str) -> list[str]:
@@ -510,6 +516,8 @@ class RelayGUI(OptionsMixin, DialogMixin):
         # The windowed build has no console, so Tk's default handler would drop
         # callback tracebacks and a failed command would look like nothing ran.
         self.root.report_callback_exception = self._report_callback_exception
+        # Watches run state for the prompt line (busy look, focus handover).
+        self.root.after(100, self._watch_busy)
         hide_console_if_owned()
 
     # ---------- Failure surfacing ----------
@@ -589,6 +597,19 @@ class RelayGUI(OptionsMixin, DialogMixin):
         self.cmd_var = tk.StringVar()
         self.history: list[str] = []
         self.history_pos = 0
+        # While a one-line question waits for an answer, the prompt shows its
+        # hint instead of the usual "[user@host MINGW64 dir]$" and the next
+        # typed line goes to this callback rather than to the shell.
+        self.pending_prompt = None
+        self.prompt_hint = ""
+        # While a task owns the terminal the prompt line is dimmed and the
+        # entry is disabled, so it never looks like the command already
+        # returned; quick commands never reach that state.
+        self._prompt_busy = False
+        self._busy_since: float | None = None
+        # Command names Tab can complete to; built on first use because it
+        # means walking PATH.
+        self._completion_cache: list[str] | None = None
 
     # ---------- Main window: terminal only ----------
     def _build(self) -> None:
@@ -645,10 +666,13 @@ class RelayGUI(OptionsMixin, DialogMixin):
         ):
             self.log_text.tag_configure(name, foreground=color)
         self.log_text.bind("<ButtonRelease-1>", self._log_clicked)
+        self.log_text.bind("<MouseWheel>", self._log_wheel)
+        self.log_text.bind("<Control-c>", self._copy_or_interrupt)
 
         cmd_bar = tk.Frame(outer, bg=BG)
         cmd_bar.grid(row=2, column=0, sticky="ew", pady=(6, 2))
         cmd_bar.columnconfigure(1, weight=1)
+        self.cmd_bar = cmd_bar
         self.prompt_label = tk.Label(
             cmd_bar, textvariable=self.prompt_var, bg=BG,
             fg=self.prompt_color, font=self.mono)
@@ -665,6 +689,7 @@ class RelayGUI(OptionsMixin, DialogMixin):
         self.cmd_entry.bind("<Up>", self._history_prev)
         self.cmd_entry.bind("<Down>", self._history_next)
         self.cmd_entry.bind("<Control-c>", self._copy_or_interrupt)
+        self.cmd_entry.bind("<Tab>", self._tab_complete)
 
         status = tk.Frame(outer, bg=BG)
         status.grid(row=3, column=0, sticky="ew", pady=(2, 0))
@@ -755,10 +780,167 @@ class RelayGUI(OptionsMixin, DialogMixin):
         finally:
             self.menu.grab_release()
 
+    # ---------- Tab completion ----------
+    # Commands the GUI answers itself. Kept in step with _dispatch.
+    _BUILTIN_COMMANDS = (
+        "help", "clear", "cls", "check", "test", "clone", "fetch", "pull",
+        "push", "cd", "pwd", "set", "config", "save", "options", "settings",
+        "shell", "sh", "exec", "exit", "quit", "about", "git-relay",
+        "git_relay",
+    )
+    # Bash built-ins and the tools a terminal reaches for. Several of them are
+    # shell built-ins with no file on PATH (cd, echo, ...), so scanning PATH
+    # alone would not find them.
+    _SHELL_BUILTINS = (
+        "alias", "bg", "cat", "cd", "chmod", "cp", "echo", "env", "export",
+        "fg", "find", "grep", "head", "history", "jobs", "kill", "less",
+        "ln", "ls", "mkdir", "mv", "printf", "read", "rm", "sed", "source",
+        "ssh", "tail", "tar", "test", "touch", "type", "unset", "wait",
+        "wc", "which",
+    )
+    # Subcommands of the terminal's own entry point (see _git_relay).
+    _RELAY_COMMANDS = ("check", "clone", "config", "fetch", "gui", "history",
+                       "pull", "push", "submodules")
+
+    def _completion_names(self) -> list[str]:
+        """Every command name Tab completes to; built once, then cached."""
+        if self._completion_cache is not None:
+            return self._completion_cache
+        names = set(self._BUILTIN_COMMANDS) | set(self._SHELL_BUILTINS)
+        folders = [p for p in os.environ.get("PATH", "").split(os.pathsep) if p]
+        # Git Bash ships its tools in usr\bin and mingw64\bin, which are not on
+        # PATH when the GUI is started by Explorer instead of from Bash.
+        if self.shell_exe:
+            shell_path = Path(shutil.which(self.shell_exe)
+                              or self.shell_exe).resolve()
+            base = shell_path.parent
+            for sub in ("../usr/bin", "../mingw64/bin", "../bin"):
+                candidate = base / sub
+                if candidate.is_dir():
+                    folders.append(str(candidate))
+        suffixes = (".exe", ".cmd", ".bat", ".com")
+        for folder in folders:
+            try:
+                entries = os.listdir(folder)
+            except OSError:
+                continue
+            for name in entries:
+                stem, suffix = os.path.splitext(name)
+                if stem and suffix.lower() in suffixes:
+                    names.add(stem)
+        self._completion_cache = sorted(names)
+        return self._completion_cache
+
+    def _command_candidates(self, word: str,
+                            builtin_only: bool = False) -> list[str]:
+        """Command names starting with the word, GUI built-ins first."""
+        prefix = word.lower()
+        source = self._BUILTIN_COMMANDS if builtin_only else self._completion_names()
+        names = [name for name in source if name.lower().startswith(prefix)]
+        builtins = set(self._BUILTIN_COMMANDS)
+        # The terminal's own commands come before same-prefixed tools on PATH,
+        # so "git-re" shows git-relay first instead of git-receive-pack.
+        return sorted(names, key=lambda name: (name not in builtins, name.lower()))
+
+    def _path_candidates(self, word: str) -> list[str]:
+        """Files and folders matching the last path segment of the word."""
+        cut = max(word.rfind("/"), word.rfind("\\"))
+        head, tail = (word[:cut + 1], word[cut + 1:]) if cut >= 0 else ("", word)
+        if head in ("", "./", ".\\"):
+            folder = self.cwd
+        else:
+            raw = _msys_to_windows(head).rstrip("/\\")
+            if raw.startswith("~"):
+                folder = Path.home() / raw[1:].lstrip("/\\")
+            else:
+                candidate = Path(raw)
+                folder = (candidate if candidate.is_absolute()
+                          else self.cwd / candidate)
+        if not folder.is_dir():
+            return []
+        try:
+            entries = sorted(os.listdir(folder))
+        except OSError:
+            return []
+        matches = []
+        for entry in entries:
+            if not entry.lower().startswith(tail.lower()):
+                continue
+            # Keep the separator the user typed, and add one for a folder so
+            # the next Tab continues inside it.
+            matches.append(head + entry + ("/" if (folder / entry).is_dir() else ""))
+        return matches
+
+    def _tab_complete(self, event=None):
+        """Complete the word before the cursor: command, subcommand or path."""
+        line = self.cmd_var.get()
+        cursor = int(self.cmd_entry.index("insert"))
+        before = line[:cursor]
+        match = re.search(r"\S*$", before)
+        start = match.start()
+        word = match.group(0)
+        words = before[:start].split()
+        if not word:
+            # "git-relay " with nothing typed yet: show what can follow.
+            if words and words[0].lower() in ("git-relay", "git_relay") and len(words) == 1:
+                self._append(f"{self.prompt_var.get()} {line}\n")
+                self._list_candidates(list(self._RELAY_COMMANDS))
+            return "break"
+        if not words:
+            # A name the GUI answers itself wins over same-prefixed tools on
+            # PATH: "git-re" completes to git-relay, not git-receive-pack.
+            own = self._command_candidates(word, builtin_only=True)
+            candidates = own if len(own) == 1 else self._command_candidates(word)
+        elif words[0].lower() in ("git-relay", "git_relay") and len(words) == 1:
+            # Only right after the command name: later words are arguments.
+            candidates = [name for name in self._RELAY_COMMANDS
+                          if name.startswith(word.lower())]
+        else:
+            candidates = self._path_candidates(word)
+        if not candidates:
+            self.root.bell()
+            return "break"
+        if len(candidates) == 1:
+            # A finished command word is followed by a space, ready for its
+            # argument; a folder already carries its separator.
+            filled = candidates[0] + ("" if candidates[0].endswith("/") else " ")
+        else:
+            common = os.path.commonprefix(candidates)
+            if len(common) <= len(word):
+                # Extending would not narrow anything down: show the choices.
+                self._append(f"{self.prompt_var.get()} {line}\n")
+                self._list_candidates(candidates)
+                return "break"
+            filled = common
+        self.cmd_var.set(line[:start] + filled + line[cursor:])
+        self.cmd_entry.icursor(start + len(filled))
+        return "break"
+
+    def _list_candidates(self, names: list[str]) -> None:
+        """Print completion candidates in columns, like bash's Tab listing."""
+
+        def cells(name: str) -> int:
+            # CJK characters occupy two terminal cells.
+            return sum(2 if unicodedata.east_asian_width(ch) in "WF" else 1
+                       for ch in name)
+
+        column = max(cells(name) for name in names) + 2
+        per_row = max(1, 100 // column)
+        rows = []
+        for index in range(0, len(names), per_row):
+            chunk = names[index:index + per_row]
+            rows.append("".join(
+                name + " " * max(1, column - cells(name)) for name in chunk
+            ).rstrip())
+        self._append("\n".join(rows) + "\n")
+
     # ---------- Command line ----------
     def _run_command(self, event=None):
         """Echo, record and execute the line typed at the prompt."""
         line = self.cmd_var.get().strip()
+        if self.pending_prompt is not None:
+            self._answer_prompt(line)
+            return "break"
         if not line:
             return "break"
         self.cmd_var.set("")
@@ -789,6 +971,32 @@ class RelayGUI(OptionsMixin, DialogMixin):
             return "break"
         self._dispatch(parts, line)
         return "break"
+
+    def _ask(self, question: str, hint: str, callback) -> None:
+        """Print a question and hand the next typed line to callback.
+
+        The command line prints such questions with input(); a windowed build
+        has no terminal on stdin, so the same question is asked at the prompt
+        and the answer is read from the entry.
+        """
+        self._append(f"{question}\n")
+        self.pending_prompt = callback
+        self.prompt_hint = hint
+        self.prompt_var.set(hint)
+        self.cmd_var.set("")
+        self.cmd_entry.focus_set()
+
+    def _answer_prompt(self, answer: str) -> None:
+        """Echo the typed answer and hand it to the question waiting for it."""
+        callback = self.pending_prompt
+        hint = self.prompt_hint
+        self.pending_prompt = None
+        self.prompt_hint = ""
+        self._append(f"{hint}{answer}\n")
+        self.cmd_var.set("")
+        self._refresh_prompt()
+        if callback is not None:
+            callback(answer)
 
     def _dispatch(self, parts: list[str], line: str = "") -> None:
         """Route a parsed command to a built-in handler or pass it to the shell."""
@@ -892,26 +1100,22 @@ class RelayGUI(OptionsMixin, DialogMixin):
         return "~" if text in ("", ".") else f"~/{text}"
 
     def _refresh_prompt(self) -> None:
-        """Rebuild the prompt text from user, host, directory and run state."""
+        """Rebuild the prompt text from user, host and directory.
+
+        The running state is not appended here: the status bar already shows
+        the task and its elapsed seconds, and a prompt that changes width for
+        a fast command only flickers.
+        """
+        if self.pending_prompt is not None:
+            # A question owns the prompt line until it has been answered.
+            return
         user = self.user_var.get().strip()
         host = self.host_var.get().strip()
         who = f"{user}@{host}" if user and host else "user@win11"
-        prompt = f"[{who} MINGW64 {self._short_cwd()}]$"
-        if self.running or self.shell_running:
-            # An idle-looking prompt invites commands that would be refused,
-            # so the busy state is spelled out where the user is looking.
-            prompt += f" (running {self._elapsed()}s · Ctrl+C to interrupt)"
-        self.prompt_var.set(prompt)
+        self.prompt_var.set(f"[{who} MINGW64 {self._short_cwd()}]$")
         # Keep the task-bar title in step with the prompt, so the working
         # directory stays visible when the window is not focused.
         self.root.title(f"MINGW64 {self._short_cwd()} - git-relay {VERSION}")
-
-    def _elapsed(self) -> int:
-        """Return whole seconds since the current task or shell command began."""
-        started = self.shell_started if self.shell_running else self._task_started
-        if not started:
-            return 0
-        return int(time.monotonic() - started)
 
     # ---------- External shell ----------
     def _run_shell(self, command: str) -> None:
@@ -1243,7 +1447,9 @@ class RelayGUI(OptionsMixin, DialogMixin):
             "Keyboard: Ctrl+O options, Ctrl+T test connection\n"
             "          Ctrl+F fetch, Ctrl+Shift+P pull, Ctrl+Shift+U push\n"
             "          Ctrl+C copy, Ctrl+Shift+V paste, Ctrl+L clear, "
-            "Ctrl+Q exit\n")
+            "Ctrl+Q exit\n"
+            "Tab completes a command name, a git-relay subcommand or a path;\n"
+            "on an ambiguous prefix it prints the choices instead\n")
 
     # ---------- History and clipboard ----------
     def _history_prev(self, event=None):
@@ -1271,9 +1477,73 @@ class RelayGUI(OptionsMixin, DialogMixin):
         """Return focus to the entry when a click left no log selection."""
         try:
             if not self.log_text.tag_ranges("sel"):
-                self.cmd_entry.focus_set()
+                self._focus_prompt()
         except tk.TclError:
             pass
+
+    def _at_bottom(self) -> bool:
+        """True when the newest output is in view (the user has not scrolled up)."""
+        try:
+            first, last = self.log_text.yview()
+        except tk.TclError:
+            return True
+        return last >= 0.999
+
+    def _log_wheel(self, event=None):
+        """Scroll the log and put the caret back at the prompt.
+
+        The entry keeps the focus while scrolling, so the caret never stays
+        stranded in the output the way it does when the wheel only moves the
+        Text view.
+        """
+        if event is not None and event.delta:
+            self.log_text.yview_scroll(-1 if event.delta > 0 else 1, "units")
+        self._focus_prompt()
+        return "break"
+
+    def _focus_prompt(self) -> None:
+        """Give the command line the focus with the caret at the end."""
+        if self._prompt_busy:
+            return
+        self.cmd_entry.focus_set()
+        self.cmd_entry.icursor("end")
+
+    def _set_prompt_busy(self, busy: bool) -> None:
+        """Dim the prompt line and seal the entry while a task runs."""
+        if busy == self._prompt_busy:
+            return
+        self._prompt_busy = busy
+        if busy:
+            self.prompt_label.configure(fg=DIM)
+            self.cmd_entry.configure(state="disabled")
+            # The disabled entry cannot hold the focus, so keep the keyboard on
+            # the log: Ctrl+C still reaches _copy_or_interrupt from there.
+            self.log_text.focus_set()
+        else:
+            self.cmd_entry.configure(state="normal")
+            self.prompt_label.configure(fg=self.prompt_color)
+            self.cmd_entry.focus_set()
+            self.cmd_entry.icursor("end")
+
+    def _watch_busy(self) -> None:
+        """Switch the prompt line between idle and busy, never for a blink.
+
+        A command that finishes within BUSY_DELAY never dims the prompt, so
+        short commands do not flicker; a longer one looks like a terminal with
+        no prompt, because the line is greyed out and cannot take input.
+        """
+        busy = bool(self.running or self.shell_running)
+        if self.pending_prompt is not None:
+            busy = False
+        if busy:
+            if self._busy_since is None:
+                self._busy_since = time.monotonic()
+            elif time.monotonic() - self._busy_since >= BUSY_DELAY:
+                self._set_prompt_busy(True)
+        else:
+            self._busy_since = None
+            self._set_prompt_busy(False)
+        self.root.after(100, self._watch_busy)
 
     def _copy_text(self, text: str) -> None:
         """Put text on the clipboard and report its length in the status bar."""
@@ -1309,13 +1579,21 @@ class RelayGUI(OptionsMixin, DialogMixin):
         return "break"
 
     def _copy_or_interrupt(self, event=None):
-        """Copy a selection, otherwise interrupt the shell or clear the input line."""
+        """Copy a selection, otherwise interrupt the shell or drop a question."""
         try:
             text = self.log_text.get("sel.first", "sel.last")
         except tk.TclError:
             text = ""
         if text:
             self._copy_text(text)
+        elif self.pending_prompt is not None:
+            # ^C at a question answers nothing: drop it, like Ctrl+C on input().
+            self._append(f"{self.prompt_var.get()}{self.cmd_var.get()}^C\n")
+            self.pending_prompt = None
+            self.prompt_hint = ""
+            self.cmd_var.set("")
+            self._refresh_prompt()
+            self.status_var.set("interrupted")
         elif self._interrupt_shell():
             self._append("^C\n")
             self.status_var.set("interrupted")
@@ -1376,6 +1654,9 @@ class RelayGUI(OptionsMixin, DialogMixin):
     def _append(self, text: str) -> None:
         """Append text to the log, colouring each line and trimming old output."""
         normalized = text.replace("\r\n", "\n").replace("\r", "\n")
+        # Decide before inserting: the new lines change the view fractions, so
+        # asking afterwards would always look like "the user scrolled up".
+        follow = self._at_bottom()
         self.log_text.configure(state="normal")
         for line in normalized.splitlines(keepends=True):
             has_newline = line.endswith("\n")
@@ -1396,7 +1677,11 @@ class RelayGUI(OptionsMixin, DialogMixin):
                 self.log_text.delete("1.0", "500.0")
         except (tk.TclError, ValueError):
             pass
-        self.log_text.see("end")
+        # Only chase new output when the user was already at the bottom. If
+        # they scrolled up to read something, leave the view where it is, like
+        # a real terminal does; the status bar still shows the newest state.
+        if follow:
+            self.log_text.see("end")
         self.log_text.configure(state="disabled")
 
     def _clear_log(self, event=None) -> str:
@@ -1540,6 +1825,21 @@ class RelayGUI(OptionsMixin, DialogMixin):
         except RelayError as exc:
             self._error(f"invalid settings: {exc}")
             return
+        if not options.branch:
+            # The command line asks which branch to clone when nobody said;
+            # Enter keeps the repository default. Same question, same default.
+            self._ask(
+                "branch to clone (Enter = default branch): ", "branch> ",
+                lambda answer: self._begin_clone(
+                    url, dest, remote, options, dry_run, answer))
+            return
+        self._begin_clone(url, dest, remote, options, dry_run)
+
+    def _begin_clone(self, url: str, dest: Path, remote, options,
+                     dry_run: bool, branch: str = "") -> None:
+        """Start the relay clone once the branch question (if any) is answered."""
+        if branch:
+            options.branch = branch
         self.dest_var.set(str(dest))
         self.url_var.set(url)
         depth = f"--depth {options.depth} " if options.depth > 0 else ""
