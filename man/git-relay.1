@@ -174,8 +174,11 @@ List the available named TOML profiles next to the base configuration.
 .B gui
 Open the terminal-style interface. Requires Tk and a graphical session.
 .TP
-.BR history " [COUNT] [\-n N] [\-\-all] [\-\-path] [\-\-clear]"
-Show completed commands, newest first. The default limit is 20.
+.BR history " [COUNT] [\-n N] [\-\-detail] [\-\-all] [\-\-path] [\-\-clear]"
+List the command lines, newest first. The default limit is 20.
+.BR \-\-detail ", " \-\-details
+show an aligned table with timestamps, transfer sizes and average speeds,
+plus the recorded outcome, duration, relay, and retry count when available.
 .B COUNT
 or
 .BR \-n ", " \-\-limit
@@ -185,8 +188,7 @@ or a limit of 0 displays all saved entries.
 .B \-\-path
 prints the file path instead of listing commands.
 .B \-\-clear
-deletes the stored history. Entries include the outcome, total duration,
-relay, retry count and measured transfer sizes and rates when available.
+deletes the stored history.
 .TP
 .BR traffic " [\-\-month MONTH | [\-\-from DAY] [\-\-to DAY]]"
 Show downloaded Git pack bytes and returned archive or bundle bytes by relay
@@ -276,6 +278,7 @@ git-relay pull app \-\-branch main \-\-remote origin
 git-relay push app \-\-mode direct \-\-branch release
 git-relay \-\-profile office fetch-all \-\-dry-run
 git-relay history \-n 100
+git-relay history \-\-details
 git-relay traffic \-\-from 2026-12-01 \-\-to 2026-12-15
 .fi
 .SH EXIT STATUS

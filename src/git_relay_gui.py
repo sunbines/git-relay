@@ -2243,14 +2243,13 @@ class RelayGUI(OptionsMixin, DialogMixin):
         """Print, clear or locate the recorded command history."""
         try:
             positional, flags, unknown = _split_flags(
-                argv, {"-n", "--limit"}, {"--clear", "--path", "--all"})
+                argv, {"-n", "--limit"}, {"--clear", "--path", "--all", "--detail", "--details"})
         except ValueError as exc:
             self._append(f"[git-relay] error: {exc}\n")
             return
         if unknown or len(positional) > 1:
             self._append(
-                "[git-relay] error: usage: git-relay history [N] [-n N] [--all] "
-                "[--clear] [--path]\n")
+                "[git-relay] error: see git-relay history --help for supported options\n")
             return
         path = relay_history.history_path()
         if flags.get("--path"):
@@ -2280,8 +2279,8 @@ class RelayGUI(OptionsMixin, DialogMixin):
         if not items:
             self._append("[git-relay] no history yet, run a command first\n")
             return
-        self._append("\n".join(relay_history.format_entry(*item) for item in items) + "\n",
-                     single_line=True)
+        detail = bool(flags.get("--detail") or flags.get("--details"))
+        self._append(relay_history.format_report(items, detail=detail) + "\n", single_line=True)
 
     def _start_clone(self) -> None:
         """Validate fields, resolve the destination, then clone in the background."""

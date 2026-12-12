@@ -13,16 +13,23 @@ class HistoryTests(TempCase):
             history.add_transfer(1000, 4500, 500_000_000, 1_500_000_000)
         latest, older = history.recent(0, newest_first=True)
         self.assertEqual(older, ("2026-01-01 00:00:00", "check", None))
-        output = history.format_entry(*latest)
-        self.assertIn("clone 'my repo'", output)
-        self.assertIn("Downloaded 1000 B @ 2.0 KiB/s", output)
-        self.assertIn("Returned 4.4 KiB @ 2.9 KiB/s", output)
-        self.assertEqual(len(output.splitlines()), 1)
+        self.assertEqual(history.format_report([latest, older]), "git-relay clone 'my repo'\ngit-relay check")
+        header, measured, legacy = history.format_report([latest, older], detail=True).splitlines()
+        download_pos = header.index("Downloaded")
+        returned_pos = header.index("Returned")
+        command_pos = header.index("Command")
+        self.assertTrue(measured[download_pos:].startswith("1000 B @ 2.0 KiB/s"))
+        self.assertTrue(measured[returned_pos:].startswith("4.4 KiB @ 2.9 KiB/s"))
+        self.assertEqual(legacy[download_pos], "-")
+        self.assertEqual(legacy[returned_pos], "-")
+        self.assertEqual(legacy[command_pos:], "git-relay check")
 
     def test_history_selects_units_independently_for_size_and_speed(self):
         metrics = history.TransferMetrics(3 << 30, 54 << 20, 500_000_000, 2_000_000_000)
-        output = history.format_entry("2026-12-01 12:00:00", "clone repo", metrics)
-        self.assertTrue(output.endswith("Downloaded 3.0 GiB @ 6.0 GiB/s | Returned 54.0 MiB @ 27.0 MiB/s"))
+        output = history.format_report([("2026-12-01 12:00:00", "clone repo", metrics)], detail=True)
+        self.assertIn("3.0 GiB @ 6.0 GiB/s", output)
+        self.assertIn("54.0 MiB @ 27.0 MiB/s", output)
+        self.assertNotIn("Uploaded", output)
 
     def test_handoff_keeps_one_record_and_combines_transfer_attempts(self):
         with history.track(["fetch"]):

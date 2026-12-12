@@ -96,6 +96,7 @@ def build_parser(command: str = "") -> argparse.ArgumentParser:
             "  git-relay push ceph --mode direct\n"
             f"  git-relay history          (latest {relay_history.DEFAULT_SHOW} entries)\n"
             "  git-relay history -n 100\n"
+            "  git-relay history --details\n"
             "  git-relay --profile office fetch-all --dry-run\n"
             "  git-relay traffic --month current --by-repo --csv\n"
             "  git-relay cache prune --older-than 30 --dry-run"
@@ -128,7 +129,11 @@ def build_parser(command: str = "") -> argparse.ArgumentParser:
     p_config.set_defaults(func="config")
 
     p_history = sub.add_parser(
-        "history", help="show recently executed git-relay commands, newest first")
+        "history", help="list recently executed git-relay commands, newest first",
+        description="List recent commands, newest first. Use --detail to show transfer measurements.")
+    p_history.add_argument(
+        "--detail", "--details", action="store_true",
+        help="show an aligned table with timestamps, transfer sizes and average speeds")
     p_history.add_argument(
         "-n", "--limit", type=int, default=relay_history.DEFAULT_SHOW,
         help=f"entries to show, 0 for all "
@@ -255,8 +260,7 @@ def show_history(args) -> int:
     if not items:
         print("[git-relay] no history yet; run a command first", flush=True)
         return 0
-    for item in items:
-        print(relay_history.format_entry(*item), flush=True)
+    print(relay_history.format_report(items, detail=args.detail), flush=True)
     return 0
 
 

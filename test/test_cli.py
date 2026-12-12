@@ -85,6 +85,18 @@ class CliTests(TempCase):
         self.assertEqual(self.run_cli("history", "--clear")[0], 0)
         self.assertEqual(relay_history.entries(), [])
 
+    def test_history_details_are_opt_in_with_both_flag_names(self):
+        with relay_history.track(["clone", "repo"]):
+            relay_history.add_transfer(1 << 20, 2 << 20, 1_000_000_000, 1_000_000_000)
+        self.assertEqual(self.run_cli("history")[1], "git-relay clone repo\n")
+        detailed = self.run_cli("history", "--detail")[1]
+        self.assertEqual(self.run_cli("history", "--details")[1], detailed)
+        heading, row = detailed.splitlines()
+        self.assertIn("Downloaded", heading)
+        self.assertIn("Returned", heading)
+        self.assertNotIn("Downloaded", row)
+        self.assertIn("2.0 MiB/s", row)
+
     def test_traffic_filter_errors_and_reporting(self):
         relay_traffic.record("192.0.2.12", 20, 30)
         output = self.run_cli("traffic", "--month", "current")[1]

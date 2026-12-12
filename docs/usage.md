@@ -279,16 +279,18 @@ git-relay clone --force https://github.com/example/project.git project
 git-relay history            # 默认最多显示最近 20 条
 git-relay history 50         # 最近 50 条
 git-relay history -n 100     # 最多显示最近 100 条，也可用 --limit 100
+git-relay history --details  # 查看对齐的统计表，也可用 --detail
 git-relay history --all      # 全部（等价 -n 0）
 git-relay history --path     # 只打印历史文件位置
 git-relay history --clear    # 清空历史
 ```
 
-每条记录显示执行时间和完整命令，最近完成的命令排在最前。有中转计量数据时，还会显示本次下载和回传的字节数及平均速度：
+默认每行只显示一条命令，最近完成的排在最前。`--detail` 和 `--details` 显示带表头的表格。`Downloaded` 和 `Returned` 两列显示大小和平均速度，有上传数据时显示 `Uploaded`。
 
 ```text
-2026-11-25 21:48:05  git-relay -c /etc/git-relay/git-relay.toml config
-2026-11-25 21:47:41  git-relay clone --depth 1 https://github.com/ceph/ceph.git ceph | Downloaded 9.0 MiB @ 3.0 MiB/s | Returned 8.0 MiB @ 4.0 MiB/s
+Time                 Downloaded           Returned             Command
+2026-11-25 21:48:05  -                    -                    git-relay config
+2026-11-25 21:47:41  9.0 MiB @ 3.0 MiB/s  8.0 MiB @ 4.0 MiB/s  git-relay clone https://github.com/ceph/ceph.git
 ```
 
 默认位置：`$XDG_STATE_HOME/git-relay/history`，未设置时为 `~/.local/state/git-relay/history`；Windows 下为 `%LOCALAPPDATA%\git-relay\history`。可用环境变量 `GIT_RELAY_HISTORY=/path/to/file` 指定其他位置（例如放进项目目录方便排查）。

@@ -263,27 +263,46 @@ def recent(limit: int = DEFAULT_SHOW, path: Path | None = None,
     return items[::-1] if newest_first else items
 
 
-def format_entry(stamp: str, command: str, metrics: TransferMetrics | None) -> str:
-    """Render one history row, scaling sizes and average rates independently."""
-    command = redact(command).replace("\r", r"\r").replace("\n", r"\n")
-    line = f"{stamp}  git-relay {command}"
-    if metrics is not None:
-        if metrics.status:
-            line += f" | {metrics.status} in {metrics.elapsed_ns / 1e9:.2f}s"
-        if metrics.host:
-            line += f" | Relay {metrics.host}"
-        if metrics.retries:
-            line += f" | Retries {metrics.retries}"
-        fields = (("Downloaded", metrics.upstream_bytes, metrics.upstream_ns),
-                  ("Returned", metrics.returned_bytes, metrics.returned_ns))
-        if metrics.uploaded_bytes:
-            fields += (("Uploaded", metrics.uploaded_bytes, metrics.uploaded_ns),)
-        elif metrics.status and not (metrics.upstream_bytes or metrics.returned_bytes):
-            fields = ()
-        for label, count, duration in fields:
-            speed = f"{format_size(count * 1_000_000_000 / duration)}/s" if duration else "n/a"
-            line += f" | {label} {format_size(count)} @ {speed}"
-    return line
+def _one_line(value: str) -> str:
+    return value.replace("\r", r"\r").replace("\n", r"\n").replace("\t", r"\t")
+
+
+def _transfer_cell(count: int, duration: int | None) -> str:
+    """Scale the payload size and average speed independently."""
+    if not count and not duration:
+        return "-"
+    speed = f"{format_size(count * 1_000_000_000 / duration)}/s" if duration else "n/a"
+    return f"{format_size(count)} @ {speed}"
+
+
+def format_report(items: list[tuple[str, str, TransferMetrics | None]], *, detail: bool = False) -> str:
+    """Render commands alone or a table with a single shared header."""
+    commands = [f"git-relay {_one_line(redact(command))}" for _, command, _ in items]
+    if not detail or not items:
+        return "\n".join(commands)
+
+    rows = []
+    for (stamp, _, metrics), command in zip(items, commands):
+        stats = metrics or TransferMetrics()
+        rows.append((
+            _one_line(stamp),
+            _transfer_cell(stats.upstream_bytes, stats.upstream_ns),
+            _transfer_cell(stats.returned_bytes, stats.returned_ns),
+            _transfer_cell(stats.uploaded_bytes, stats.uploaded_ns),
+            _one_line(f"{stats.status} ({stats.elapsed_ns / 1e9:.2f}s)") if stats.status else "-",
+            _one_line(str(stats.host)) if stats.host else "-",
+            str(stats.retries) if stats.retries else "-",
+            command,
+        ))
+    headings = ("Time", "Downloaded", "Returned", "Uploaded", "Result", "Relay", "Retries", "Command")
+    # Older entries may lack these extra fields. Omit an optional column when
+    # none of the displayed entries has a value for it.
+    columns = [index for index, label in enumerate(headings[:-1])
+               if label in ("Time", "Downloaded", "Returned") or any(row[index] != "-" for row in rows)]
+    table = [headings, *rows]
+    widths = {index: max(len(row[index]) for row in table) for index in columns}
+    return "\n".join("  ".join(row[index].ljust(widths[index]) for index in columns) + "  " + row[-1]
+                     for row in table)
 
 
 def clear(path: Path | None = None) -> int:

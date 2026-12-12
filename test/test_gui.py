@@ -8,6 +8,7 @@ from unittest.mock import Mock, patch
 from support import TempCase
 
 import git_relay_gui_launcher as launcher
+import relay_history
 from relay_common import CloneOptions, GitOptions, Remote, load_config
 
 try:
@@ -39,11 +40,22 @@ class LauncherTests(TempCase):
 class GuiHelpersTests(TempCase):
     def test_terminal_help_uses_cli_help_for_top_level_and_subcommands(self):
         terminal = SimpleNamespace(_append=Mock())
-        for command in ("", "check", "clone", "branches", "cache", "traffic", "fetch", "fetch-all"):
+        for command in ("", "check", "clone", "branches", "cache", "history", "traffic", "fetch", "fetch-all"):
             with self.subTest(command=command):
                 args = [command, "--help"] if command else ["--help"]
                 gui_module.RelayGUI._git_relay(terminal, args)
                 terminal._append.assert_called_with(gui_module.build_parser(command).format_help())
+
+    def test_terminal_history_uses_the_shared_report(self):
+        with relay_history.track(["clone", "repo"]):
+            relay_history.add_transfer(1024, 2048, 1_000_000_000, 1_000_000_000)
+        terminal = SimpleNamespace(_append=Mock())
+        gui_module.RelayGUI._show_history(terminal, [])
+        terminal._append.assert_called_with("git-relay clone repo\n", single_line=True)
+        expected = relay_history.format_report(relay_history.recent(), detail=True) + "\n"
+        for flag in ("--detail", "--details"):
+            gui_module.RelayGUI._show_history(terminal, [flag])
+            terminal._append.assert_called_with(expected, single_line=True)
 
     def test_argument_splitting_preserves_windows_backslashes(self):
         line = r'git-relay clone https://example.org/repo.git "D:\work area\repo"'
