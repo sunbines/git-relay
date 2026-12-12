@@ -268,9 +268,9 @@ branch to clone (Enter = default branch):
 每次运行 `git-relay` 都会把命令追加到历史文件，`history` 子命令用来回看最近执行过的命令：
 
 ```bash
-git-relay history            # 最近 20 条
+git-relay history            # 默认最多显示最近 20 条
 git-relay history 50         # 最近 50 条
-git-relay history -n 50      # 同上，用 -n/--limit 也行
+git-relay history -n 100     # 最多显示最近 100 条，也可用 --limit 100
 git-relay history --all      # 全部（等价 -n 0）
 git-relay history --path     # 只打印历史文件位置
 git-relay history --clear    # 清空历史
