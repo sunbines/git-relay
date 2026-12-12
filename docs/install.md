@@ -152,7 +152,7 @@ python -m pip uninstall git-relay
 
 双击 `git-relay-setup-<版本号>.exe`，按向导安装。向导可选简体中文或英文，安装范围可选“所有用户”或“仅当前用户”（默认，不需要管理员权限）。装好后从开始菜单启动 git-relay，卸载请在“设置 → 应用”里进行。
 
-安装向导默认勾选“在右键菜单中添加‘Open git-relay Bash here’”（任务名 `shellmenu`）。装好后，在资源管理器里右键某个文件夹、已打开文件夹的空白处或桌面，选“Open git-relay Bash here”，终端就直接开在那个目录，`ls` / `cd ..` / `git` 等命令都以它为当前目录。Windows 11 把这类菜单项收在“显示更多选项”里（Shift+F10）。右键的目录如果是一个仓库，`fetch` / `pull` / `push` 可以直接用；克隆时没写目标目录仍按 Options 里的保存目录来。卸载会一并移除这些菜单项。
+安装向导默认勾选“在右键菜单中添加‘Open Git-relay Bash here’”（任务名 `shellmenu`）。装好后，在资源管理器里右键某个文件夹、已打开文件夹的空白处或桌面，选“Open Git-relay Bash here”，终端就直接开在那个目录，`ls` / `cd ..` / `git` 等命令都以它为当前目录，窗口标题和提示符一起显示该目录（如 `MINGW64 /f`）。驱动器根目录同样有效：在“此电脑”里打开 F 盘，右键空白处即可让终端开在 `F:\`。Windows 11 把这类菜单项收在“显示更多选项”里（Shift+F10）。右键的目录如果是一个仓库，`fetch` / `pull` / `push` 可以直接用；克隆时没写目标目录仍按 Options 里的保存目录来。卸载会一并移除这些菜单项。
 
 免安装的 `dist\git-relay.exe` 也能指定目录：`git-relay.exe D:\work\demo`。
 

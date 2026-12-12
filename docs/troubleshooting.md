@@ -51,6 +51,10 @@ ssh your-user@your-server.example.com \
 
 查看 exe 同目录的 `git-relay-error.log`。如果使用源码运行，错误日志在仓库根目录。
 
+## 右键“Open Git-relay Bash here”打开的目录不是右键的那个
+
+看提示符和窗口标题里的目录。如果是 `~`（用户主目录），说明程序收到的目录参数无效或不可用：目录已被改名、删除，或者是 1.4 之前装的菜单项（驱动器根目录 `F:\` 会因引号转义失效）。重新运行最新安装包覆盖安装即可更新菜单项；目录不存在时回退到主目录属于正常行为。
+
 ## 双击 GUI 弹出 PowerShell 或控制台
 
 确认使用的是 `dist\git-relay.exe`，它使用 GUI 子系统，不应分配控制台。用 `-WithCli` 构建出的 `git-relay-cli.exe` 是命令行版本，运行时会使用当前终端。

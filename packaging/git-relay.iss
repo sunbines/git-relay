@@ -79,8 +79,8 @@ Name: "english"; MessagesFile: "compiler:Default.isl"
 [CustomMessages]
 english.CloseAppFailed=git-relay is still running and could not be closed automatically.%n%nClose it, then try again.
 english.ShellMenuGroup=Explorer context menu:
-english.ShellMenuTask=Add "Open git-relay Bash here" to the Explorer context menu
-english.ShellMenuOpen=Open git-relay Bash here
+english.ShellMenuTask=Add "Open Git-relay Bash here" to the Explorer context menu
+english.ShellMenuOpen=Open Git-relay Bash here
 
 [Tasks]
 ; Off by default: the Start Menu entry is always created, the desktop icon is opt-in.
@@ -106,9 +106,14 @@ Name: "{autodesktop}\{#AppName}"; Filename: "{app}\{#AppExe}"; Tasks: desktopico
 Filename: "{app}\{#AppExe}"; Description: "{cm:LaunchProgram,{#AppName}}"; Flags: nowait postinstall skipifsilent runasoriginaluser
 
 [Registry]
-; Explorer context menu "Open git-relay Bash here": on a folder, and on the
+; Explorer context menu "Open Git-relay Bash here": on a folder, and on the
 ; background of an open folder or the desktop (Directory\Background). %V is the
-; folder that was right-clicked. The entries go next to the install: HKLM for
+; folder that was right-clicked. A trailing backslash is appended inside the
+; quotes ("%V\") because a drive root such as %V = F:\ would otherwise end the
+; argument as "F:\" + quote, and Windows reads the backslash as escaping the
+; closing quote, leaving the app with F:" instead of F:\. For an ordinary
+; folder the extra separator is harmless ("...\repo\" is still that folder).
+; The entries go next to the install: HKLM for
 ; "all users", HKCU for "me only". The deletekey lines remove the entries of
 ; the other scope, so switching scope never leaves two identical menu items
 ; pointing at different (or removed) installs. Each verb key is removed whole
@@ -118,18 +123,18 @@ Filename: "{app}\{#AppExe}"; Description: "{cm:LaunchProgram,{#AppName}}"; Flags
 ; Folder icon: right-click a folder
 Root: HKLM; Subkey: "Software\Classes\Directory\shell\git-relay"; ValueType: string; ValueData: "{cm:ShellMenuOpen}"; Flags: uninsdeletekey; Tasks: shellmenu; Check: IsAdminInstallMode
 Root: HKLM; Subkey: "Software\Classes\Directory\shell\git-relay"; ValueType: string; ValueName: "Icon"; ValueData: "{app}\{#AppExe}"; Tasks: shellmenu; Check: IsAdminInstallMode
-Root: HKLM; Subkey: "Software\Classes\Directory\shell\git-relay\command"; ValueType: string; ValueData: """{app}\{#AppExe}"" ""%V"""; Tasks: shellmenu; Check: IsAdminInstallMode
+Root: HKLM; Subkey: "Software\Classes\Directory\shell\git-relay\command"; ValueType: string; ValueData: """{app}\{#AppExe}"" ""%V\"""; Tasks: shellmenu; Check: IsAdminInstallMode
 Root: HKCU; Subkey: "Software\Classes\Directory\shell\git-relay"; ValueType: string; ValueData: "{cm:ShellMenuOpen}"; Flags: uninsdeletekey; Tasks: shellmenu; Check: not IsAdminInstallMode
 Root: HKCU; Subkey: "Software\Classes\Directory\shell\git-relay"; ValueType: string; ValueName: "Icon"; ValueData: "{app}\{#AppExe}"; Tasks: shellmenu; Check: not IsAdminInstallMode
-Root: HKCU; Subkey: "Software\Classes\Directory\shell\git-relay\command"; ValueType: string; ValueData: """{app}\{#AppExe}"" ""%V"""; Tasks: shellmenu; Check: not IsAdminInstallMode
+Root: HKCU; Subkey: "Software\Classes\Directory\shell\git-relay\command"; ValueType: string; ValueData: """{app}\{#AppExe}"" ""%V\"""; Tasks: shellmenu; Check: not IsAdminInstallMode
 
 ; Background: right-click the empty area of an open folder or the desktop
 Root: HKLM; Subkey: "Software\Classes\Directory\Background\shell\git-relay"; ValueType: string; ValueData: "{cm:ShellMenuOpen}"; Flags: uninsdeletekey; Tasks: shellmenu; Check: IsAdminInstallMode
 Root: HKLM; Subkey: "Software\Classes\Directory\Background\shell\git-relay"; ValueType: string; ValueName: "Icon"; ValueData: "{app}\{#AppExe}"; Tasks: shellmenu; Check: IsAdminInstallMode
-Root: HKLM; Subkey: "Software\Classes\Directory\Background\shell\git-relay\command"; ValueType: string; ValueData: """{app}\{#AppExe}"" ""%V"""; Tasks: shellmenu; Check: IsAdminInstallMode
+Root: HKLM; Subkey: "Software\Classes\Directory\Background\shell\git-relay\command"; ValueType: string; ValueData: """{app}\{#AppExe}"" ""%V\"""; Tasks: shellmenu; Check: IsAdminInstallMode
 Root: HKCU; Subkey: "Software\Classes\Directory\Background\shell\git-relay"; ValueType: string; ValueData: "{cm:ShellMenuOpen}"; Flags: uninsdeletekey; Tasks: shellmenu; Check: not IsAdminInstallMode
 Root: HKCU; Subkey: "Software\Classes\Directory\Background\shell\git-relay"; ValueType: string; ValueName: "Icon"; ValueData: "{app}\{#AppExe}"; Tasks: shellmenu; Check: not IsAdminInstallMode
-Root: HKCU; Subkey: "Software\Classes\Directory\Background\shell\git-relay\command"; ValueType: string; ValueData: """{app}\{#AppExe}"" ""%V"""; Tasks: shellmenu; Check: not IsAdminInstallMode
+Root: HKCU; Subkey: "Software\Classes\Directory\Background\shell\git-relay\command"; ValueType: string; ValueData: """{app}\{#AppExe}"" ""%V\"""; Tasks: shellmenu; Check: not IsAdminInstallMode
 
 ; An "all users" install also clears entries left in HKCU by an earlier
 ; "me only" install, so both never show at once. (The reverse is not done: a

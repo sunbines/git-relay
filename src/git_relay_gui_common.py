@@ -112,10 +112,14 @@ def _msys_to_windows(path: str) -> str:
 
 
 def _windows_to_msys(path: Path) -> str:
-    """Render a Windows path in MSYS form (/f/repo) for display in the prompt."""
+    """Render a Windows path in MSYS form (/f/repo, or /f for a drive root)."""
     posix = path.as_posix()
     if os.name == "nt" and len(posix) > 1 and posix[1] == ":":
-        return "/" + posix[0].lower() + posix[2:]
+        posix = "/" + posix[0].lower() + posix[2:]
+    # A drive root keeps a trailing separator after the drive letter ("F:/"),
+    # which MSYS bash reports as /f, not /f/.
+    if len(posix) > 1:
+        posix = posix.rstrip("/")
     return posix
 
 

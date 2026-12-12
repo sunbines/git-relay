@@ -498,7 +498,7 @@ class RelayGUI(OptionsMixin, DialogMixin):
         self._build_menu()
         self._build_options()
         self._apply_config()
-        # Started inside a repository ("Open git-relay Bash here" on a repo folder):
+        # Started inside a repository ("Open Git-relay Bash here" on a repo folder):
         # fetch / pull / push can be used straight away.
         if (self.cwd / ".git").exists():
             self.dest_var.set(str(self.cwd))
@@ -593,7 +593,7 @@ class RelayGUI(OptionsMixin, DialogMixin):
     # ---------- Main window: terminal only ----------
     def _build(self) -> None:
         """Build the black mintty-style window with log, prompt line and status bar."""
-        self.root.title(f"MINGW64 ~ - git-relay {VERSION}")
+        self.root.title(f"MINGW64 {self._short_cwd()} - git-relay {VERSION}")
         self._set_window_icon(self.root)
         self.root.geometry("900x560")
         self.root.minsize(720, 420)
@@ -902,6 +902,9 @@ class RelayGUI(OptionsMixin, DialogMixin):
             # so the busy state is spelled out where the user is looking.
             prompt += f" (running {self._elapsed()}s · Ctrl+C to interrupt)"
         self.prompt_var.set(prompt)
+        # Keep the task-bar title in step with the prompt, so the working
+        # directory stays visible when the window is not focused.
+        self.root.title(f"MINGW64 {self._short_cwd()} - git-relay {VERSION}")
 
     def _elapsed(self) -> int:
         """Return whole seconds since the current task or shell command began."""
@@ -1915,7 +1918,7 @@ class RelayGUI(OptionsMixin, DialogMixin):
 def _resolve_start_dir(start_dir: Path | str | None) -> Path:
     """Pick the directory the terminal opens in.
 
-    The Explorer entry "Open git-relay Bash here" passes the folder that was
+    The Explorer entry "Open Git-relay Bash here" passes the folder that was
     right-clicked. A missing folder (it was renamed or deleted meanwhile)
     is not an error: the terminal then opens in the home directory.
     """

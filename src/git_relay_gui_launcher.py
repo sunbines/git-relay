@@ -38,19 +38,38 @@ def _report_error(exc: BaseException) -> None:
         pass
 
 
+def _clean_directory(text: str) -> str:
+    r"""Repair a folder argument whose closing quote was eaten by escaping.
+
+    Windows reads a backslash before a quote as escaping that quote, so the
+    context menu entry ``"...git-relay.exe" "F:\"`` hands the app ``F:"``
+    instead of ``F:\``. The installer now appends a separator (``"%V\"``) to
+    avoid this, but entries written by older versions are still around, so a
+    trailing quote is stripped here and a lone drive letter gets its separator
+    back.
+    """
+    text = text.strip()
+    while len(text) > 1 and text.endswith('"'):
+        text = text[:-1]
+    if len(text) == 2 and text[1] == ":":
+        text += "\\"
+    return text
+
+
 def main() -> int:
     """Start the GUI, reporting startup failures instead of crashing silently."""
     parser = argparse.ArgumentParser(add_help=False)
     parser.add_argument("-c", "--config")
-    # The folder to open in, passed by the Explorer entry "Open git-relay Bash here".
+    # The folder to open in, passed by the Explorer entry "Open Git-relay Bash here".
     parser.add_argument("directory", nargs="?")
     # Unknown arguments are ignored so launcher-only flags cannot break startup.
     args, _ = parser.parse_known_args()
+    directory = _clean_directory(args.directory) if args.directory else None
     try:
         from git_relay_gui import run_gui
 
         config = Path(args.config).expanduser() if args.config else None
-        return run_gui(config, start_dir=args.directory)
+        return run_gui(config, start_dir=directory)
     except Exception as exc:
         _report_error(exc)
         return 1
