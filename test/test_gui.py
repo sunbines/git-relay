@@ -109,3 +109,38 @@ class GuiHelpersTests(TempCase):
         gui._clear_log()
         gui._run_command()
         self.assertEqual(gui.log_text.index(gui.cmd_bar), "2.0")
+
+    @unittest.skipUnless(os.name == "nt", "Requires a native Windows desktop")
+    @patch("relay_traffic.totals", return_value=[])
+    def test_traffic_dates_are_selected_in_calendar(self, totals):
+        try:
+            root = tk.Tk()
+        except tk.TclError as exc:
+            self.skipTest(str(exc))
+        self.addCleanup(root.destroy)
+        gui = gui_module.RelayGUI(root, self.root / "missing.toml", start_dir=self.root)
+        gui._select_options_page(4)
+        gui._show_options()
+        gui.traffic_to.set("2024-02-28")
+
+        from_button, to_button = [button for button, _ in gui.traffic_date_buttons]
+        from_button.invoke()
+        picker = gui.options_win.grab_current()
+        controls = picker.winfo_children()[0].winfo_children()
+        buttons = {widget.cget("text"): widget for widget in controls if hasattr(widget, "invoke")}
+        self.assertTrue(buttons["29"].instate(["disabled"]))
+        buttons["27"].invoke()
+        self.assertEqual(gui.traffic_period.get(), "Custom")
+        self.assertEqual(from_button.cget("text"), "2024-02-27")
+        totals.assert_called_with(("2024-02-27", "2024-02-28"))
+
+        to_button.invoke()
+        picker = gui.options_win.grab_current()
+        controls = picker.winfo_children()[0].winfo_children()
+        buttons = {widget.cget("text"): widget for widget in controls if hasattr(widget, "invoke")}
+        buttons["›"].invoke()
+        controls = picker.winfo_children()[0].winfo_children()
+        self.assertIn("31", [widget.cget("text") for widget in controls])
+        buttons["Clear date"].invoke()
+        self.assertEqual(gui.traffic_to.get(), "")
+        totals.assert_called_with(("2024-02-27", "9999-12-31"))

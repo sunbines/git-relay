@@ -7,8 +7,10 @@ only written to disk when the user saves.
 
 from __future__ import annotations
 
+import calendar
 import os
 from dataclasses import replace
+from datetime import date, timedelta
 from pathlib import Path
 
 import tkinter as tk
@@ -85,21 +87,23 @@ class OptionsMixin:
         nav.rowconfigure(0, weight=1)
         self.options_nav = nav
         nav_font = tkfont.Font(font="TkDefaultFont")
-        row_height = 17
-        nav_top = 6
-        rule_x = 10
-        stub_x = 19
-        text_x = 23
+        line_height = nav_font.metrics("linespace")
+        row_height = line_height + 10
+        nav_top = 8
+        rule_x = 14
+        stub_x = 23
+        text_x = 29
         widest = max(nav_font.measure(name) for name in OPTIONS_PAGES)
         canvas = tk.Canvas(
             nav, bg=LIGHT_LIST_BG, bd=0, highlightthickness=0, takefocus=0,
-            width=text_x + widest + 13,
-            height=nav_top + row_height * len(OPTIONS_PAGES) + 5)
+            width=max(164, text_x + widest + 24),
+            height=2 * nav_top + row_height * len(OPTIONS_PAGES))
         canvas.grid(row=0, column=0, sticky="nsew")
         canvas.configure(cursor="hand2")
         self.options_nav_canvas = canvas
         self.options_nav_metrics = (nav_top, row_height)
         self.options_nav_rows: list[tuple[int, int]] = []
+        selection_half_height = (line_height + 4) // 2
         first_y = nav_top + row_height // 2
         last_y = nav_top + row_height * (len(OPTIONS_PAGES) - 1) + row_height // 2
         # Tk scales dash patterns by the display factor, so dash=(1, 1) comes
@@ -115,7 +119,8 @@ class OptionsMixin:
             for x in range(rule_x + 3, stub_x + 1, 3):
                 canvas.create_line(x, y, x + 1, y, fill=LIGHT_DIM)
             box = canvas.create_rectangle(
-                text_x - 4, y - 7, text_x + nav_font.measure(name) + 4, y + 7,
+                text_x - 4, y - selection_half_height,
+                text_x + nav_font.measure(name) + 4, y + selection_half_height,
                 fill=LIGHT_LIST_BG, outline="")
             label = canvas.create_text(text_x, y, text=name, anchor="w",
                                        fill=LIGHT_FG, font="TkDefaultFont")
@@ -149,6 +154,9 @@ class OptionsMixin:
         self._build_options_traffic(self.options_pages["Traffic"])
         self._build_options_profiles(self.options_pages["Profiles"])
         self._build_options_repositories(self.options_pages["Repositories"])
+        for page in self.options_pages.values():
+            for section in page.winfo_children():
+                section.rowconfigure("all", pad=4)
 
         # Show the result above the buttons: the dialog covers the log,
         # so anything written there reads as "the click did nothing".
@@ -178,7 +186,7 @@ class OptionsMixin:
         self._select_options_page(0)
         # Size the dialog to what its controls ask for, then keep it fixed.
         win.update_idletasks()
-        width = max(720, win.winfo_reqwidth())
+        width = max(780, win.winfo_reqwidth())
         win.geometry(f"{width}x{win.winfo_reqheight()}")
         win.resizable(False, False)
         self.options_win = win
@@ -331,13 +339,27 @@ class OptionsMixin:
                                values=("All time", "This month", "Last month", "Custom"))
         periods.grid(row=0, column=0, columnspan=2, sticky="w")
         periods.bind("<<ComboboxSelected>>", lambda _event: self._refresh_traffic())
-        self._field(filters, 1, "From (YYYY-MM-DD)", self.traffic_from)
-        self._field(filters, 2, "To (YYYY-MM-DD)", self.traffic_to)
+        self.traffic_date_buttons = []
+        for row, label, value, other in (
+            (1, "From", self.traffic_from, self.traffic_to),
+            (2, "To", self.traffic_to, self.traffic_from),
+        ):
+            self._label(filters, label).grid(row=row, column=0, sticky="w", padx=(0, 10))
+            button = ttk.Button(
+                filters, text="Select date…", width=16,
+                command=lambda label=label, value=value, other=other:
+                    self._pick_traffic_date(label, value, other))
+            button.grid(row=row, column=1, sticky="w", pady=4)
+            self.traffic_date_buttons.append((button, value))
         self._field(filters, 3, "Monthly budget (bytes)", self.traffic_budget_var)
         meter = self._section(page, 1, "Relay traffic by address")
         meter.columnconfigure(0, weight=1)
         columns = ("host", "upstream", "returned")
-        self.traffic_table = ttk.Treeview(meter, columns=columns, show="headings", height=8)
+        style = ttk.Style(meter)
+        row_height = tkfont.nametofont("TkDefaultFont").metrics("linespace") + 8
+        style.configure("OptionsTraffic.Treeview", rowheight=row_height)
+        self.traffic_table = ttk.Treeview(meter, columns=columns, show="headings",
+                                          height=8, style="OptionsTraffic.Treeview")
         for name, title, width in zip(columns,
                 ("Relay host", "Downloaded", "Returned"), (145, 135, 135)):
             anchor = "w" if name == "host" else "e"
@@ -353,11 +375,92 @@ class OptionsMixin:
         self._hint(meter, "Downloaded: upstream Git packs received by the relay.\n"
                           "Returned: archives and bundles received from the relay.", 3)
 
+    def _pick_traffic_date(self, label: str, value: tk.StringVar,
+                           other: tk.StringVar) -> None:
+        """Pick a calendar day or clear one end of the inclusive date range."""
+        parent = self.options_win
+        picker = tk.Toplevel(parent)
+        picker.title(f"Select {label.lower()} date")
+        picker.transient(parent)
+        picker.resizable(False, False)
+        picker.bind("<Escape>", lambda _event: picker.destroy())
+
+        selected = value.get()
+        reference = selected or other.get() or date.today().isoformat()
+        month = date.fromisoformat(reference).replace(day=1)
+        limit = date.fromisoformat(other.get()) if other.get() else None
+        first = limit if limit and label == "To" else date.min
+        last = limit if limit and label == "From" else date.max
+
+        def apply_day(day: str) -> None:
+            value.set(day)
+            self.traffic_period.set("Custom")
+            picker.destroy()
+            self._refresh_traffic()
+
+        def move_month(direction: int) -> None:
+            nonlocal month
+            offset = -1 if direction < 0 else 32
+            month = (month + timedelta(days=offset)).replace(day=1)
+            draw_month()
+
+        body = ttk.Frame(picker, padding=12)
+        body.pack()
+        previous = ttk.Button(body, text="‹", width=3, command=lambda: move_month(-1))
+        previous.grid(row=0, column=0, sticky="w")
+        heading = ttk.Label(body, anchor="center")
+        heading.grid(row=0, column=1, columnspan=5, sticky="ew")
+        following = ttk.Button(body, text="›", width=3, command=lambda: move_month(1))
+        following.grid(row=0, column=6, sticky="e")
+        for column, weekday in enumerate(calendar.day_abbr):
+            ttk.Label(body, text=weekday, anchor="center").grid(
+                row=1, column=column, sticky="ew", pady=(8, 3))
+            body.columnconfigure(column, minsize=38)
+        for row in range(2, 8):
+            body.rowconfigure(row, minsize=28)
+        clear = self._button(body, "Clear date", lambda: apply_day(""))
+        clear.grid(row=8, column=0, columnspan=3, sticky="w", pady=(8, 0))
+        self._button(body, "Cancel", picker.destroy).grid(
+            row=8, column=4, columnspan=3, sticky="e", pady=(8, 0))
+
+        day_buttons: list[ttk.Button] = []
+
+        def draw_month() -> None:
+            heading.configure(text=f"{calendar.month_name[month.month]} {month.year}")
+            previous.state(["disabled" if month == date.min else "!disabled"])
+            following.state(["disabled" if month == date.max.replace(day=1) else "!disabled"])
+            for button in day_buttons:
+                button.destroy()
+            day_buttons.clear()
+            for row, week in enumerate(calendar.Calendar().monthdayscalendar(month.year, month.month), 2):
+                for column, day in enumerate(week):
+                    if not day:
+                        continue
+                    current = month.replace(day=day)
+                    iso_day = current.isoformat()
+                    button = self._button(body, str(day), lambda day=iso_day: apply_day(day),
+                                          accent=iso_day == selected)
+                    button.configure(width=3)
+                    if current < first or current > last:
+                        button.state(["disabled"])
+                    button.grid(row=row, column=column, sticky="nsew", padx=1, pady=1)
+                    day_buttons.append(button)
+
+        draw_month()
+        picker.update_idletasks()
+        x = parent.winfo_rootx() + (parent.winfo_width() - picker.winfo_reqwidth()) // 2
+        y = parent.winfo_rooty() + (parent.winfo_height() - picker.winfo_reqheight()) // 2
+        picker.geometry(f"+{max(x, 0)}+{max(y, 0)}")
+        picker.grab_set()
+        picker.focus_force()
+
     def _refresh_traffic(self) -> None:
+        view = self.traffic_period.get()
+        for button, value in self.traffic_date_buttons:
+            button.configure(text=(value.get() if view == "Custom" else "") or "Select date…")
         for row in self.traffic_table.get_children():
             self.traffic_table.delete(row)
         try:
-            view = self.traffic_period.get()
             if view == "Custom":
                 bounds = relay_traffic.period(start=self.traffic_from.get().strip(),
                                               end=self.traffic_to.get().strip())
@@ -418,7 +521,7 @@ class OptionsMixin:
 
     def _build_options_repositories(self, page: ttk.Frame) -> None:
         group = self._section(page, 0, "Batch fetch")
-        self.repo_list = tk.Text(group, height=9, width=45, wrap="none")
+        self.repo_list = tk.Text(group, height=9, width=45, wrap="none", spacing3=4)
         self.repo_list.grid(row=0, column=0, columnspan=4, sticky="ew")
         self._button(group, "Add folder…", self._add_batch_repo).grid(row=1, column=0, sticky="w")
         self._button(group, "Fetch all", self._fetch_batch_from_options).grid(row=1, column=3, sticky="e")

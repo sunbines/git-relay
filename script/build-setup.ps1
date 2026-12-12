@@ -70,6 +70,17 @@ if (-not (Test-Path $setup)) {
     throw "Compiler reported success but $setup is missing"
 }
 
+# Keep only the current installer after a successful compile.
+$oldInstallers = Get-ChildItem -LiteralPath $dist -Filter "git-relay-setup-*.exe" -File |
+    Where-Object { $_.FullName -ne $setup }
+foreach ($oldInstaller in $oldInstallers) {
+    try {
+        Remove-Item -LiteralPath $oldInstaller.FullName -Force -ErrorAction Stop
+    } catch {
+        Write-Warning ("Could not remove old installer {0}: {1}" -f $oldInstaller.Name, $_.Exception.Message)
+    }
+}
+
 Write-Host ""
 Write-Host "[setup] Done:"
 Write-Host "  $setup"
