@@ -64,6 +64,9 @@ from git_relay_gui_common import (
 from git_relay_gui_options import OptionsMixin
 
 
+SHELL_OUTPUT_BATCH = 128 * 1024
+
+
 def _split_args(line: str) -> list[str]:
     """Split a line like a shell: honour quotes, not backslash escapes."""
     out: list[str] = []
@@ -1264,13 +1267,14 @@ class RelayGUI(OptionsMixin, DialogMixin):
         """Consume output with terminal semantics: "\\n" logs, "\\r" overwrites."""
         data = self.shell_pending + text
         self.shell_pending = ""
+        lines = []
         start = 0
         index = 0
         length = len(data)
         while index < length:
             char = data[index]
             if char == "\n":
-                self._emit_shell_segment(data[start:index], "\n")
+                self._emit_shell_segment(data[start:index], "\n", lines)
                 index += 1
                 start = index
             elif char == "\r":
@@ -1279,23 +1283,25 @@ class RelayGUI(OptionsMixin, DialogMixin):
                     # following text and decide once the next block arrives.
                     break
                 if data[index + 1] == "\n":
-                    self._emit_shell_segment(data[start:index], "\n")
+                    self._emit_shell_segment(data[start:index], "\n", lines)
                     index += 2
                 else:
-                    self._emit_shell_segment(data[start:index], "\r")
+                    self._emit_shell_segment(data[start:index], "\r", lines)
                     index += 1
                 start = index
             else:
                 index += 1
         if start < length:
             self.shell_pending = data[start:]
+        if lines:
+            self._append("".join(lines))
 
-    def _emit_shell_segment(self, body: str, terminator: str) -> None:
-        """Handle one finished segment: log it, sync cwd, or update progress."""
+    def _emit_shell_segment(self, body: str, terminator: str, lines: list[str]) -> None:
+        """Collect a log line, sync cwd, or update progress."""
         if CWD_MARK in body:
             head, _, tail = body.partition(CWD_MARK)
             if head.strip():
-                self._append(head if head.endswith("\n") else head + "\n")
+                lines.append(head + "\n")
             self._sync_cwd(tail.strip())
             return
         if terminator == "\r":
@@ -1306,7 +1312,7 @@ class RelayGUI(OptionsMixin, DialogMixin):
                 self._update_shell_status()
             return
         self.shell_progress = ""
-        self._append(body + "\n")
+        lines.append(body + "\n")
 
     def _update_shell_status(self) -> None:
         """Refresh the status bar with progress or elapsed time."""
@@ -1342,14 +1348,22 @@ class RelayGUI(OptionsMixin, DialogMixin):
         """Consume queued shell events; reschedule the poll while work remains."""
         finished = False
         failed = False
-        while True:
+        chunks = []
+        size = 0
+        while size < SHELL_OUTPUT_BATCH:
             try:
                 kind, payload = self.shell_queue.get_nowait()
             except queue.Empty:
                 break
             if kind == "out":
-                self._feed_shell_output(str(payload))
-            elif kind == "error":
+                chunk = str(payload)
+                chunks.append(chunk)
+                size += len(chunk)
+                continue
+            if chunks:
+                self._feed_shell_output("".join(chunks))
+                chunks.clear()
+            if kind == "error":
                 self._error(str(payload))
                 failed = True
                 finished = True
@@ -1360,6 +1374,9 @@ class RelayGUI(OptionsMixin, DialogMixin):
                     self.shell_pending = ""
                 if payload not in (0, None):
                     self._append(f"[exit {payload}]\n")
+            break
+        if chunks:
+            self._feed_shell_output("".join(chunks))
         if finished:
             self.shell_running = False
             self.shell_progress = ""
@@ -1380,7 +1397,7 @@ class RelayGUI(OptionsMixin, DialogMixin):
                 self.status_tick = now
                 self._update_shell_status()
                 self._refresh_prompt()
-            self.root.after(60, self._poll_shell)
+            self.root.after(1 if size >= SHELL_OUTPUT_BATCH else 60, self._poll_shell)
 
     def _sync_cwd(self, value: str) -> None:
         """Adopt the directory echoed by the shell and refresh the prompt."""
@@ -1700,6 +1717,8 @@ class RelayGUI(OptionsMixin, DialogMixin):
     @staticmethod
     def _line_tag(body: str) -> str:
         """Pick a colour tag for a log line from keywords it contains."""
+        if body.startswith("commit ") and re.match(r"commit [0-9a-fA-F]{4,64}(?=\s|$)", body):
+            return "warn"
         low = body.lower()
         if not body.strip():
             return "info"
@@ -1731,24 +1750,26 @@ class RelayGUI(OptionsMixin, DialogMixin):
         # Decide before inserting: the new lines change the view fractions, so
         # asking afterwards would always look like "the user scrolled up".
         follow = self._at_bottom()
-        self.log_text.configure(state="normal")
+        segments = []
         for line in normalized.splitlines(keepends=True):
             has_newline = line.endswith("\n")
             body = line[:-1] if has_newline else line
             newline = "\n" if has_newline else ""
             tag = self._line_tag(body)
             if body.startswith(LOG_PREFIX):
-                self.log_text.insert(self.cmd_bar, LOG_PREFIX, "accent")
-                self.log_text.insert(
-                    self.cmd_bar, body[len(LOG_PREFIX):] + newline, tag)
+                segments.extend((LOG_PREFIX, "accent", body[len(LOG_PREFIX):] + newline, tag))
             else:
-                self.log_text.insert(self.cmd_bar, body + newline, tag)
+                segments.extend((body + newline, tag))
+        if not segments:
+            return
+        self.log_text.configure(state="normal")
+        self.log_text.insert(self.cmd_bar, *segments)
         try:
             last_line = int(self.log_text.index("end-1c").split(".")[0])
             # Keep the buffer bounded so long-running commands cannot grow it
             # without end.
             if last_line > 3000:
-                self.log_text.delete("1.0", "500.0")
+                self.log_text.delete("1.0", f"{last_line - 2500}.0")
         except (tk.TclError, ValueError):
             pass
         # Only chase new output when the user was already at the bottom. If
