@@ -34,3 +34,5 @@ download_dir = "/root"        # 默认下载目录：未指定 DEST 时克隆到
 # font_size = 11             # 终端字号 8-20（Text 页）
 # columns = 0                # 终端列数，0 表示自动（Window 页）
 # rows = 0                   # 终端行数，0 表示自动（Window 页）
+# right_click_copy_paste = false  # 右键直接复制或粘贴（Appearance 页）
+# window_opacity = 100       # 窗口不透明度 25-100（Window 页）

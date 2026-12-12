@@ -64,10 +64,6 @@ from git_relay_gui_common import (
 from git_relay_gui_options import OptionsMixin
 
 
-# How long a command must run before the prompt line dims. Shorter commands
-# finish first, so they never cause a visible flicker.
-
-
 def _split_args(line: str) -> list[str]:
     """Split a line like a shell: honour quotes, not backslash escapes."""
     out: list[str] = []
@@ -487,6 +483,8 @@ class RelayGUI(OptionsMixin, DialogMixin):
         self.config_window_cols = self.window_cols
         self.window_rows = ui_settings["rows"]
         self.config_window_rows = self.window_rows
+        self.right_click_copy_paste = ui_settings["right_click_copy_paste"]
+        self.config_window_opacity = ui_settings["window_opacity"]
         try:
             self.remote, self.options, self.git = load_config(config_path)
         except Exception as exc:
@@ -589,6 +587,7 @@ class RelayGUI(OptionsMixin, DialogMixin):
         self.font_size_var = tk.StringVar(value=str(self.font_size))
         self.window_cols_var = tk.StringVar(value=str(self.window_cols))
         self.window_rows_var = tk.StringVar(value=str(self.window_rows))
+        self.right_click_copy_paste_var = tk.BooleanVar(value=self.right_click_copy_paste)
         self.status_var = tk.StringVar(value="ready")
         self.cmd_var = tk.StringVar()
         self.history: list[str] = []
@@ -688,8 +687,8 @@ class RelayGUI(OptionsMixin, DialogMixin):
             font=self.mono_small)
         self.status_label.pack(side="left")
         self.status_hint_label = tk.Label(
-            status, text="help  ·  right-click -> Options", bg=BG, fg=DIM,
-            font=self.mono_small)
+            status, text="Ctrl+O: Options  ·  Title bar right-click: Menu",
+            bg=BG, fg=DIM, font=self.mono_small)
         self.status_hint_label.pack(side="right")
 
     # ---------- Context menu (native light menu) ----------
@@ -725,9 +724,76 @@ class RelayGUI(OptionsMixin, DialogMixin):
         self.menu.add_command(label="Exit", command=self._on_close,
                               accelerator="Ctrl+Q")
 
-        for widget in (self.root, self.log_text, self.cmd_entry):
-            widget.bind("<Button-3>", self._popup_menu)
+        self.root.bind("<Button-3>", self._popup_menu)
+        for widget in (self.log_text, self.cmd_bar, self.prompt_label,
+                       self.cmd_entry, self.output_cursor):
+            widget.bind("<Button-3>", self._right_click)
+            widget.bind("<Shift-Button-3>", self._popup_menu)
+        self._bind_title_bar_menu()
         self._bind_shortcuts()
+
+    def _bind_title_bar_menu(self) -> None:
+        """Route right-clicks on the Windows caption to the terminal menu."""
+        if os.name != "nt":
+            return
+        import ctypes
+        from ctypes import wintypes
+
+        user32 = ctypes.windll.user32
+        user32.GetParent.argtypes = [wintypes.HWND]
+        user32.GetParent.restype = wintypes.HWND
+        self.root.update_idletasks()
+        frame = user32.GetParent(self.root.winfo_id())
+        if not frame:
+            return
+
+        wm_ncdestroy = 0x0082
+        wm_ncrbuttondown, wm_ncrbuttonup = 0x00A4, 0x00A5
+        htcaption = 2
+        comctl32 = ctypes.windll.comctl32
+        subclass_proc = ctypes.WINFUNCTYPE(
+            ctypes.c_ssize_t, wintypes.HWND, wintypes.UINT, wintypes.WPARAM,
+            wintypes.LPARAM, ctypes.c_size_t, ctypes.c_size_t)
+        comctl32.SetWindowSubclass.argtypes = [
+            wintypes.HWND, subclass_proc, ctypes.c_size_t, ctypes.c_size_t]
+        comctl32.SetWindowSubclass.restype = wintypes.BOOL
+        comctl32.RemoveWindowSubclass.argtypes = [
+            wintypes.HWND, subclass_proc, ctypes.c_size_t]
+        comctl32.RemoveWindowSubclass.restype = wintypes.BOOL
+        comctl32.DefSubclassProc.argtypes = [
+            wintypes.HWND, wintypes.UINT, wintypes.WPARAM, wintypes.LPARAM]
+        comctl32.DefSubclassProc.restype = ctypes.c_ssize_t
+        pending_menu = None
+
+        @subclass_proc
+        def handle_caption(hwnd, message, hit, coords, subclass_id, _data):
+            nonlocal pending_menu
+            if message == wm_ncdestroy:
+                comctl32.RemoveWindowSubclass(hwnd, handle_caption, subclass_id)
+            elif hit == htcaption:
+                if message == wm_ncrbuttondown:
+                    return 0
+                if message == wm_ncrbuttonup:
+                    x = ctypes.c_short(coords & 0xFFFF).value
+                    y = ctypes.c_short((coords >> 16) & 0xFFFF).value
+                    pending_menu = (x, y)
+                    return 0
+            return comctl32.DefSubclassProc(hwnd, message, hit, coords)
+
+        def show_pending_menu() -> None:
+            nonlocal pending_menu
+            self.root.after(25, show_pending_menu)
+            if pending_menu is not None:
+                x, y = pending_menu
+                pending_menu = None
+                self._show_menu(x, y)
+
+        # Windows keeps the callback pointer until the frame is destroyed.
+        if comctl32.SetWindowSubclass(frame, handle_caption, 1, 0):
+            self._caption_menu_callback = handle_caption
+            # Calling Tk inside the native window procedure can reenter Tcl
+            # while Tkinter is processing the original Windows message.
+            self.root.after(25, show_pending_menu)
 
     def _bind_shortcuts(self) -> None:
         """Bind the accelerator keys on the main window.
@@ -757,7 +823,24 @@ class RelayGUI(OptionsMixin, DialogMixin):
         # in the output does not print ^C.
         self.root.bind("<Control-c>", self._shortcut_copy)
 
-    def _popup_menu(self, event) -> None:
+    def _right_click(self, event) -> str:
+        """Copy a selection or paste at the prompt when direct mode is enabled."""
+        if not self.right_click_copy_paste:
+            return self._popup_menu(event)
+        selected = self._selected_text()
+        if selected:
+            self._copy_text(selected)
+            self.log_text.tag_remove("sel", "1.0", "end")
+            self.cmd_entry.selection_clear()
+        else:
+            self._paste_clipboard()
+        return "break"
+
+    def _popup_menu(self, event) -> str:
+        self._show_menu(event.x_root, event.y_root)
+        return "break"
+
+    def _show_menu(self, x: int, y: int) -> None:
         """Show the context menu, greying out task actions while a task runs."""
         state = "disabled" if self.running else "normal"
         for label in ("Test connection", "Fetch", "Pull", "Push"):
@@ -766,7 +849,7 @@ class RelayGUI(OptionsMixin, DialogMixin):
             except tk.TclError:
                 pass
         try:
-            self.menu.tk_popup(event.x_root, event.y_root)
+            self.menu.tk_popup(x, y)
         finally:
             self.menu.grab_release()
 
@@ -1524,18 +1607,21 @@ class RelayGUI(OptionsMixin, DialogMixin):
         self.root.clipboard_append(text)
         self.status_var.set(f"copied {len(text)} chars")
 
-    def _copy_selection(self) -> None:
-        """Copy the log selection, else the entry selection, else the whole entry."""
-        text = ""
-        try:
+    def _selected_text(self) -> str:
+        """Read the selected characters from the terminal output or input."""
+        if self.log_text.tag_ranges("sel"):
             text = self.log_text.get("sel.first", "sel.last")
-        except tk.TclError:
-            pass
-        if not text:
-            if self.cmd_entry.selection_present():
-                text = self.cmd_entry.selection_get()
-            else:
-                text = self.cmd_var.get()
+            if text:
+                return text
+        if self.cmd_entry.selection_present():
+            first = self.cmd_entry.index("sel.first")
+            last = self.cmd_entry.index("sel.last")
+            return self.cmd_entry.tk.call("string", "range", self.cmd_var.get(), first, last - 1)
+        return ""
+
+    def _copy_selection(self) -> None:
+        """Copy the selection, or the whole input line when nothing is selected."""
+        text = self._selected_text() or self.cmd_var.get()
         if not text:
             self.status_var.set("nothing to copy")
             return
@@ -1578,6 +1664,8 @@ class RelayGUI(OptionsMixin, DialogMixin):
 
     def _paste_clipboard(self) -> None:
         """Insert clipboard text at the cursor in the command entry."""
+        if self._prompt_busy:
+            return
         try:
             text = self.root.clipboard_get()
         except tk.TclError:

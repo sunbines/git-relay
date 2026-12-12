@@ -23,6 +23,7 @@ from git_relay_gui_common import (
     CUSTOM_COLOR_LABEL,
     DEFAULT_WIN_HEIGHT,
     DEFAULT_WIN_WIDTH,
+    DEFAULT_WINDOW_OPACITY,
     FG,
     LIGHT_BG,
     LIGHT_DIM,
@@ -35,9 +36,11 @@ from git_relay_gui_common import (
     MAX_FONT_SIZE,
     MAX_ROWS,
     MIN_FONT_SIZE,
+    MIN_WINDOW_OPACITY,
     OPTIONS_PAGES,
     PROMPT_COLORS,
     _msys_to_windows,
+    _read_ui_settings,
     save_config,
 )
 
@@ -218,7 +221,7 @@ class OptionsMixin:
                           "current directory", 1)
 
     def _build_options_appearance(self, page: ttk.Frame) -> None:
-        """Appearance page: one knob, the prompt colour."""
+        """Build the prompt colour and mouse settings."""
         look = self._section(page, 0, "Prompt color")
         self._label(look, "Prompt color").grid(
             row=0, column=0, sticky="w", padx=(0, 10), pady=4)
@@ -236,6 +239,11 @@ class OptionsMixin:
             row=0, column=2, sticky="w", padx=(10, 0), pady=4)
         self._hint(look, "Changes the prompt line, its echo lines and the caret.\n"
                           "The rest of the terminal keeps the mintty colours.", 1)
+        mouse = self._section(page, 1, "Mouse")
+        self._check(mouse, "Right-click to copy or paste", self.right_click_copy_paste_var).grid(
+            row=0, column=0, sticky="w", pady=4)
+        self._hint(mouse, "Copies the selection or pastes at the cursor.\n"
+                          "Right-click the title bar or use Shift+right-click for the menu.", 1)
 
     def _build_options_text(self, page: ttk.Frame) -> None:
         """Text page: terminal font size with a live sample."""
@@ -260,7 +268,7 @@ class OptionsMixin:
                           "Changes are live; Save or Apply keeps them.", 2)
 
     def _build_options_window(self, page: ttk.Frame) -> None:
-        """Window page: terminal size in columns and rows of characters."""
+        """Build the terminal size and opacity settings."""
         size = self._section(page, 0, "Terminal size")
         self._label(size, "Columns").grid(
             row=0, column=0, sticky="w", padx=(0, 10), pady=4)
@@ -276,6 +284,23 @@ class OptionsMixin:
                           f"0 x 0 means the default window "
                           f"({DEFAULT_WIN_WIDTH} x {DEFAULT_WIN_HEIGHT}).", 1,
                    span=4)
+
+        appearance = self._section(page, 1, "Transparency")
+        self._label(appearance, "Opacity").grid(
+            row=0, column=0, sticky="w", padx=(0, 10), pady=4)
+        self.opacity_label = self._label(appearance, "")
+        self.opacity_label.configure(width=5)
+        self.opacity_label.grid(row=0, column=2, sticky="w", padx=(10, 0))
+        self.opacity_scale = ttk.Scale(
+            appearance, from_=MIN_WINDOW_OPACITY, to=DEFAULT_WINDOW_OPACITY,
+            length=180, command=self._preview_opacity)
+        self.opacity_scale.grid(row=0, column=1, sticky="ew", pady=4)
+
+    def _preview_opacity(self, value: str) -> None:
+        """Preview the rounded opacity on the terminal window."""
+        percent = round(float(value))
+        self.root.attributes("-alpha", percent / 100)
+        self.opacity_label.configure(text=f"{percent}%")
 
     def _size_spinbox(self, parent: tk.Widget, variable: tk.StringVar,
                       minimum: int, maximum: int,
@@ -366,6 +391,9 @@ class OptionsMixin:
         self._apply_window_size(self.config_window_cols,
                                 self.config_window_rows)
         self._sync_size_vars()
+        self.right_click_copy_paste_var.set(self.right_click_copy_paste)
+        self.opacity_scale.set(self.config_window_opacity)
+        self._preview_opacity(str(self.config_window_opacity))
         # A Linux-only value such as "/root" (the CLI default) is unusable
         # here; show it as empty rather than fail validation on every save.
         configured_dir = Path(self.options.download_dir or "").expanduser()
@@ -608,11 +636,15 @@ class OptionsMixin:
             remote = self._remote_from_fields()
             options = self._options_from_fields()
             git = self._git_from_fields()
+            right_click_copy_paste = self.right_click_copy_paste_var.get()
+            window_opacity = round(self.opacity_scale.get())
             # The password is never persisted: it lives in memory or in
             # GIT_RELAY_PASSWORD.
             save_config(self.config_path, remote, options, git,
                         self.prompt_color, self.font_size,
-                        self.window_cols, self.window_rows)
+                        self.window_cols, self.window_rows,
+                        right_click_copy_paste=right_click_copy_paste,
+                        window_opacity=window_opacity)
         except Exception as exc:
             self._set_options_status(f"Save failed: {exc}", error=True)
             self._error(f"cannot save the settings: {exc}")
@@ -624,6 +656,8 @@ class OptionsMixin:
         self.config_font_size = self.font_size
         self.config_window_cols = self.window_cols
         self.config_window_rows = self.window_rows
+        self.right_click_copy_paste = right_click_copy_paste
+        self.config_window_opacity = window_opacity
         self._refresh_prompt()
         self._set_options_status(f"Saved to {self.config_path}")
         self._append(f"[gui] settings saved (password not stored): {self.config_path}\n")
@@ -665,6 +699,9 @@ class OptionsMixin:
             return False
         self.remote, self.options, self.git = remote, options, git
         self.config_path = path
+        ui_settings = _read_ui_settings(path)
+        self.right_click_copy_paste = ui_settings["right_click_copy_paste"]
+        self.config_window_opacity = ui_settings["window_opacity"]
         self._apply_config()
         self._append(f"[git-relay] switched to config file: {path}\n")
         return True

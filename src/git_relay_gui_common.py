@@ -60,6 +60,8 @@ CUSTOM_COLOR_LABEL = "Custom..."
 
 # Terminal look-and-feel knobs kept in the [ui] section of the config.
 DEFAULT_FONT_SIZE = 11
+MIN_WINDOW_OPACITY = 25
+DEFAULT_WINDOW_OPACITY = 100
 MIN_FONT_SIZE, MAX_FONT_SIZE = 8, 20
 DEFAULT_WIN_WIDTH, DEFAULT_WIN_HEIGHT = 900, 560
 MAX_COLS, MAX_ROWS = 400, 300
@@ -150,19 +152,24 @@ def default_config_path() -> Path:
 
 
 def _read_ui_settings(path: Path) -> dict:
-    """Return the [ui] settings (colour, font size, window size) with defaults.
+    """Return the [ui] settings with defaults.
 
     Every value is validated here: a hand-edited config must never crash the
     terminal or set a nonsensical size.
     """
     settings = {"color": GREEN, "font_size": DEFAULT_FONT_SIZE,
-                "cols": 0, "rows": 0}
+                "cols": 0, "rows": 0, "right_click_copy_paste": False,
+                "window_opacity": DEFAULT_WINDOW_OPACITY}
     try:
         data = parse_toml(path.read_text(encoding="utf-8"))
     except Exception:
         # A broken config is reported elsewhere; the prompt stays usable.
         return settings
     ui = data.get("ui") or {}
+    settings["right_click_copy_paste"] = ui.get("right_click_copy_paste") is True
+    opacity = ui.get("window_opacity")
+    if type(opacity) is int and MIN_WINDOW_OPACITY <= opacity <= DEFAULT_WINDOW_OPACITY:
+        settings["window_opacity"] = opacity
     color = str(ui.get("prompt_color", "")).strip()
     if re.fullmatch(r"#[0-9A-Fa-f]{6}", color):
         settings["color"] = color
@@ -187,7 +194,8 @@ def _read_ui_settings(path: Path) -> dict:
 def save_config(path: Path, remote: Remote, options: CloneOptions,
                 git: GitOptions, prompt_color: str = GREEN,
                 font_size: int = DEFAULT_FONT_SIZE, cols: int = 0,
-                rows: int = 0) -> None:
+                rows: int = 0, *, right_click_copy_paste: bool = False,
+                window_opacity: int = DEFAULT_WINDOW_OPACITY) -> None:
     """Persist the config file without ever writing the password to disk."""
     lines = [
         "# git-relay 配置（由图形界面保存，不包含密码）",
@@ -220,6 +228,8 @@ def save_config(path: Path, remote: Remote, options: CloneOptions,
         f"font_size = {font_size}",
         f"columns = {cols}",
         f"rows = {rows}",
+        f"right_click_copy_paste = {str(right_click_copy_paste).lower()}",
+        f"window_opacity = {window_opacity}",
         "",
     ]
     path.parent.mkdir(parents=True, exist_ok=True)
