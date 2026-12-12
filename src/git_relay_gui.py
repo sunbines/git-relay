@@ -1036,9 +1036,9 @@ class RelayGUI:
         # bottom row instead of leaving an empty strip under "Window".
         body.rowconfigure(0, weight=1)
 
-        # Page list on the left, drawn on a canvas to match mintty exactly: a
-        # vertical dotted rule with a dotted stub in front of every page name,
-        # the picked name sitting in a light box.
+        # Page list on the left, drawn on a canvas in the style of Xshell's
+        # tree: a fine vertical dotted rule with a short dotted stub leading to
+        # each page name, the picked name sitting in a light box.
         self.options_bg = LIGHT_LIST_BG
         nav = tk.Frame(body, bg=LIGHT_LIST_BG, takefocus=1,
                        relief="solid", bd=1, highlightthickness=0)
@@ -1047,15 +1047,16 @@ class RelayGUI:
         nav.rowconfigure(0, weight=1)
         self.options_nav = nav
         nav_font = tkfont.Font(font="TkDefaultFont")
-        row_height = 23
+        row_height = 17
         nav_top = 6
         rule_x = 10
-        text_x = 34
+        stub_x = 19
+        text_x = 23
         widest = max(nav_font.measure(name) for name in OPTIONS_PAGES)
         canvas = tk.Canvas(
             nav, bg=LIGHT_LIST_BG, bd=0, highlightthickness=0, takefocus=0,
-            width=text_x + widest + 16,
-            height=nav_top + row_height * len(OPTIONS_PAGES) + 4)
+            width=text_x + widest + 13,
+            height=nav_top + row_height * len(OPTIONS_PAGES) + 5)
         canvas.grid(row=0, column=0, sticky="nsew")
         canvas.configure(cursor="hand2")
         self.options_nav_canvas = canvas
@@ -1063,14 +1064,20 @@ class RelayGUI:
         self.options_nav_rows: list[tuple[int, int]] = []
         first_y = nav_top + row_height // 2
         last_y = nav_top + row_height * (len(OPTIONS_PAGES) - 1) + row_height // 2
-        canvas.create_line(rule_x, first_y, rule_x, last_y,
-                           dash=(1, 2), fill=LIGHT_DIM)
+        # Tk scales dash patterns by the display factor, so dash=(1, 1) comes
+        # out as 3 px blocks here; the dots are drawn one pixel at a time to get
+        # Xshell's fine 1 px guide with a 2 px gap.
+        for y in range(first_y, last_y + 1, 3):
+            canvas.create_line(rule_x, y, rule_x + 1, y, fill=LIGHT_DIM)
         for index, name in enumerate(OPTIONS_PAGES):
             y = nav_top + index * row_height + row_height // 2
-            canvas.create_line(rule_x, y, text_x - 8, y,
-                               dash=(1, 2), fill=LIGHT_DIM)
+            # The corner dot sits exactly on the guide so each row reads as a
+            # small L, the way a tree branch does in Xshell.
+            canvas.create_line(rule_x, y, rule_x + 1, y, fill=LIGHT_DIM)
+            for x in range(rule_x + 3, stub_x + 1, 3):
+                canvas.create_line(x, y, x + 1, y, fill=LIGHT_DIM)
             box = canvas.create_rectangle(
-                text_x - 7, y - 10, text_x + nav_font.measure(name) + 7, y + 9,
+                text_x - 4, y - 7, text_x + nav_font.measure(name) + 4, y + 7,
                 fill=LIGHT_LIST_BG, outline="")
             label = canvas.create_text(text_x, y, text=name, anchor="w",
                                        fill=LIGHT_FG, font="TkDefaultFont")
