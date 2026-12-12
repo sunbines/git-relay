@@ -25,6 +25,7 @@ from toml_parse import parse_toml
 VERSION = "1.5"
 MIB = 1 << 20
 DEFAULT_DOWNLOAD_DIR = "/root"
+DEFAULT_REMOTE_USER = "root"
 BRANCH_PROMPT_SECONDS = 10
 BRANCH_PROMPT = "branch to clone (Enter = default branch)"
 PASSWORD_ENV = "GIT_RELAY_PASSWORD"
@@ -359,12 +360,13 @@ def dir_size(path: Path) -> int:
     return total
 
 
-def format_size(size: int) -> str:
-    """Format a byte count with a binary unit suffix."""
-    for unit, scale in (("GiB", 1 << 30), ("MiB", 1 << 20), ("KiB", 1 << 10)):
+def format_size(size: int | float) -> str:
+    """Format a byte count or rate magnitude using binary units."""
+    for unit, scale in (("TiB", 1 << 40), ("GiB", 1 << 30),
+                        ("MiB", 1 << 20), ("KiB", 1 << 10)):
         if size >= scale:
             return f"{size / scale:.1f} {unit}"
-    return f"{size} B"
+    return f"{size:g} B"
 
 
 def log_remote_stats(stats: RemoteStats) -> None:
@@ -386,7 +388,7 @@ class Remote:
     """SSH connection settings for the relay host."""
 
     host: str = ""
-    user: str = ""
+    user: str = DEFAULT_REMOTE_USER
     port: int = 22
     password: str = ""
     key: str = ""
@@ -480,7 +482,7 @@ def load_config(path: Path) -> tuple[Remote, CloneOptions, GitOptions]:
     # file (or supply values when no file exists at all).
     remote = Remote(
         host=os.environ.get("GIT_RELAY_HOST", str(r.get("host", ""))),
-        user=os.environ.get("GIT_RELAY_USER", str(r.get("user", ""))),
+        user=os.environ.get("GIT_RELAY_USER", str(r.get("user", DEFAULT_REMOTE_USER))),
         port=_as_int(os.environ.get("GIT_RELAY_PORT", r.get("port", 22)),
                      "remote.port"),
         password=os.environ.get(PASSWORD_ENV, str(r.get("password", ""))),
@@ -562,7 +564,7 @@ def render_config(remote: Remote, options: CloneOptions,
                   git: GitOptions) -> str:
     """Render the effective settings as a TOML document."""
     host = remote.host or "your-server.example.com"
-    user = remote.user or "your-user"
+    user = remote.user or DEFAULT_REMOTE_USER
     recurse = "true" if options.recurse_submodules else "false"
     lines = [
         "# git-relay configuration",

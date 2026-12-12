@@ -60,8 +60,19 @@ class VersionAction(argparse.Action):
         parser.exit()
 
 
-def build_parser() -> argparse.ArgumentParser:
-    """Build the argument parser with every subcommand wired to ``args.func``."""
+def _command_usage(parser: argparse.ArgumentParser) -> str:
+    """Keep a compact usage line and include aliases argparse omits from it."""
+    usage = parser.format_usage().removeprefix("usage: ").rstrip()
+    seen = usage.replace("[", " ").replace("]", " ").split()
+    aliases = [" / ".join(action.option_strings) for action in parser._actions
+               if action.dest != "help" and any(option not in seen for option in action.option_strings)]
+    if aliases:
+        usage += "\n    aliases: " + ", ".join(aliases)
+    return "  " + usage.replace("\n", "\n  ")
+
+
+def build_parser(command: str = "") -> argparse.ArgumentParser:
+    """Build the canonical parser, or select the parser for a known command."""
     parser = argparse.ArgumentParser(
         prog="git-relay",
         description="Clone Git repositories through a remote Linux host "
@@ -74,6 +85,7 @@ def build_parser() -> argparse.ArgumentParser:
             "  git-relay config > git-relay.toml\n"
             "  git-relay clone https://github.com/ceph/ceph.git\n"
             "  git-relay clone --depth 1 URL ceph\n"
+            "  git-relay clone --cache --resume URL ceph\n"
             "  git-relay clone --recurse-submodules URL\n"
             "  git-relay submodules ceph\n"
             "  git-relay fetch ceph\n"
@@ -82,16 +94,8 @@ def build_parser() -> argparse.ArgumentParser:
             f"  git-relay history          (latest {relay_history.DEFAULT_SHOW} entries)\n"
             "  git-relay history -n 100\n"
             "  git-relay history --all\n"
-            "  git-relay traffic\n"
-            "\n"
-            "Options per command (git-relay <command> -h for details):\n"
-            "  history     -n N / --limit N   --all   --clear   --path   [count]\n"
-            "  clone       --depth N   --branch NAME   --recurse-submodules   --force\n"
-            "              --jobs N   --dry-run\n"
-            "  submodules  --jobs N   --dry-run\n"
-            "  fetch       --branch NAME   --remote NAME   --mode MODE   --dry-run\n"
-            "  pull        --branch NAME   --remote NAME   --mode MODE   --dry-run\n"
-            "  push        --branch NAME   --remote NAME   --mode MODE   --dry-run\n"
+            "  git-relay --profile office fetch-all --dry-run\n"
+            "  git-relay traffic --month current"
         ))
     parser.add_argument(
         "-c", "--config", default=None,
@@ -195,6 +199,13 @@ def build_parser() -> argparse.ArgumentParser:
         p_sync.add_argument("--dry-run", action="store_true",
                             help="print the command without executing it")
         p_sync.set_defaults(func=action)
+    if command in sub.choices:
+        return sub.choices[command]
+
+    # Use argparse's own usage strings so aliases, choices and new arguments
+    # appear at the top level as soon as the matching subparser accepts them.
+    parser.epilog += "\n\nOptions per command (git-relay COMMAND --help for details):\n"
+    parser.epilog += "\n".join(_command_usage(item) for item in sub.choices.values())
     return parser
 
 

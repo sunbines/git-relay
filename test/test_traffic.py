@@ -18,6 +18,16 @@ class TrafficTests(TempCase):
         traffic.record("relay.example", 3, 4)
         self.assertEqual(traffic.totals(), [("2001:db8::1", 12, 23), ("relay.example", 4, 6)])
 
+    def test_report_right_aligns_mixed_units_without_tabs(self):
+        traffic.record("43.163.78.103", 54 << 20, 2 << 30)
+        traffic.record("longer-relay.example", 512, 3 << 10)
+        lines = traffic.report().splitlines()
+        self.assertNotIn("\t", "\n".join(lines))
+        self.assertTrue(lines[1].endswith("2.0 GiB"))
+        self.assertTrue(lines[2].endswith("3.0 KiB"))
+        self.assertEqual({len(line) for line in lines}, {len(lines[0])})
+        self.assertEqual(lines[1].index("MiB") + 3, lines[2].index("512 B") + 5)
+
     def test_monthly_budget_warns_when_threshold_is_crossed(self):
         self.assertIsNone(traffic.record("relay", 399, 0, 500))
         self.assertEqual(traffic.record("relay", 1, 0, 500), 400)

@@ -6,7 +6,7 @@ import subprocess
 import tarfile
 from unittest.mock import patch
 
-from support import TempCase
+from support import ROOT, TempCase
 
 import relay_common as common
 
@@ -14,8 +14,8 @@ import relay_common as common
 class ConfigurationTests(TempCase):
     def test_defaults_with_no_file(self):
         remote, clone, git = common.load_config(self.root / "missing.toml")
-        self.assertEqual((remote.port, remote.backend, clone.jobs, git.remote),
-                         (22, "auto", 4, "origin"))
+        self.assertEqual((remote.port, remote.backend, remote.user, clone.jobs, git.remote),
+                         (22, "auto", "root", 4, "origin"))
         self.assertIsNone(common.configured_sync_repo(git, self.root / "missing.toml"))
 
     def test_environment_precedence_and_relative_paths(self):
@@ -31,6 +31,18 @@ class ConfigurationTests(TempCase):
         self.assertEqual(git.repositories, ("one", "two"))
         self.assertEqual(common.configured_sync_repo(git, config), config.parent / "project")
         self.assertEqual(common.profile_path(self.root / "main.toml", "office"), config)
+
+    def test_explicit_and_environment_users_override_default_root(self):
+        path = self.root / "conf.toml"
+        path.write_text('[remote]\nuser="builder"\n')
+        self.assertEqual(common.load_config(path)[0].user, "builder")
+        with patch.dict(os.environ, {"GIT_RELAY_USER": "operator"}):
+            self.assertEqual(common.load_config(path)[0].user, "operator")
+
+    def test_example_starts_with_remote_and_uses_root(self):
+        sample = ROOT / "conf/git-relay.toml.example"
+        self.assertTrue(sample.read_text(encoding="utf-8").startswith("[remote]\n"))
+        self.assertEqual(common.load_config(sample)[0].user, "root")
 
     def test_invalid_config_and_profile(self):
         path = self.root / "conf.toml"

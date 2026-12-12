@@ -37,6 +37,14 @@ class LauncherTests(TempCase):
 
 @unittest.skipIf(tk is None, "Tkinter is unavailable")
 class GuiHelpersTests(TempCase):
+    def test_terminal_help_uses_cli_help_for_top_level_and_subcommands(self):
+        terminal = SimpleNamespace(_append=Mock())
+        for command in ("", "clone", "traffic", "fetch-all"):
+            with self.subTest(command=command):
+                args = [command, "--help"] if command else ["--help"]
+                gui_module.RelayGUI._git_relay(terminal, args)
+                terminal._append.assert_called_with(gui_module.build_parser(command).format_help())
+
     def test_argument_splitting_preserves_windows_backslashes(self):
         line = r'git-relay clone https://example.org/repo.git "D:\work area\repo"'
         self.assertEqual(gui_module._split_args(line)[-1], r"D:\work area\repo")

@@ -14,7 +14,7 @@ class SSHTests(TempCase):
         valid = Remote(host=" relay.example ", user=" git ", port=2222)
         ssh.validate_remote(valid)
         self.assertEqual((valid.host, valid.user), ("relay.example", "git"))
-        for remote in (Remote(user="git"), Remote(host="relay"),
+        for remote in (Remote(user="git"), Remote(host="relay", user=""),
                        Remote(host="relay", user="git", port=65536)):
             with self.subTest(remote=remote), self.assertRaises(RelayError):
                 ssh.validate_remote(remote)

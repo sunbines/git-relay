@@ -1,14 +1,6 @@
-# git-relay 配置模板
-# 安装脚本会复制为 /etc/git-relay/git-relay.toml（已存在则不覆盖）
-# 手动安装：sudo mkdir -p /etc/git-relay && sudo cp git-relay.toml.example /etc/git-relay/git-relay.toml
-# 本文件不含真实密码，也可以用环境变量覆盖：
-# GIT_RELAY_HOST / USER / PORT / PASSWORD / KEY / SSH_BACKEND / DOWNLOAD_DIR
-# GIT_RELAY_GIT_MODE / GIT_RELAY_GIT_REMOTE / GIT_RELAY_GIT_CACHE_DIR
-# GIT_RELAY_GIT_REPO_DIR
-
 [remote]
 host = "your-server.example.com"
-user = "your-user"
+user = "root"
 port = 22
 # traffic_budget_bytes = 0   # 此中转地址的月度内容流量提醒额度，0 表示关闭
 # password = "your-password"              # 建议改用 GIT_RELAY_PASSWORD 环境变量

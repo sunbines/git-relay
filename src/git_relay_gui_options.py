@@ -19,18 +19,16 @@ import relay_traffic
 
 from relay_common import (
     CloneOptions, GitOptions, RelayError, Remote, config_relative_path,
-    configured_sync_repo, load_config, profile_path, profiles_directory,
+    configured_sync_repo, format_size, load_config, profile_path, profiles_directory,
 )
 from relay_ops import check
 from relay_ssh import validate_remote
 
 from git_relay_gui_common import (
-    BG,
     CUSTOM_COLOR_LABEL,
     DEFAULT_WIN_HEIGHT,
     DEFAULT_WIN_WIDTH,
     DEFAULT_WINDOW_OPACITY,
-    FG,
     LIGHT_BG,
     LIGHT_DIM,
     LIGHT_ERROR,
@@ -280,10 +278,9 @@ class OptionsMixin:
         ttk.Label(fonts, text=f"{MIN_FONT_SIZE}-{MAX_FONT_SIZE} pt",
                   foreground=LIGHT_DIM).grid(
             row=0, column=2, sticky="w", padx=(10, 0), pady=4)
-        # A black strip so the chosen size is judged on the real background.
         self.font_preview = tk.Label(
             fonts, text="Aa Bb Cc 0123  [user@host MINGW64 ~]$ ls -la",
-            bg=BG, fg=FG, anchor="w", padx=10, pady=6, font=self.mono,
+            bg="#FFFFFF", fg="#000000", anchor="w", padx=10, pady=6, font=self.mono,
             relief="solid", bd=1)
         self.font_preview.grid(row=1, column=1, columnspan=3, sticky="ew",
                                pady=(6, 4))
@@ -342,7 +339,7 @@ class OptionsMixin:
         columns = ("host", "upstream", "returned")
         self.traffic_table = ttk.Treeview(meter, columns=columns, show="headings", height=8)
         for name, title, width in zip(columns,
-                ("Relay host", "Downloaded (bytes)", "Returned (bytes)"), (145, 135, 135)):
+                ("Relay host", "Downloaded", "Returned"), (145, 135, 135)):
             anchor = "w" if name == "host" else "e"
             self.traffic_table.heading(name, text=title, anchor=anchor)
             self.traffic_table.column(name, width=width, anchor=anchor)
@@ -372,7 +369,7 @@ class OptionsMixin:
             self.traffic_status.configure(text=str(exc))
             return
         for host, upstream, returned in rows:
-            self.traffic_table.insert("", "end", values=(host, f"{upstream:,}", f"{returned:,}"))
+            self.traffic_table.insert("", "end", values=(host, format_size(upstream), format_size(returned)))
         self.traffic_status.configure(text="" if rows else "No relay traffic recorded yet.")
 
     def _build_options_profiles(self, page: ttk.Frame) -> None:

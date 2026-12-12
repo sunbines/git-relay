@@ -21,6 +21,17 @@ class CliTests(TempCase):
             code = git_relay.main(["-c", str(self.config), *args])
         return code, out.getvalue(), err.getvalue()
 
+    def test_top_level_help_lists_accepted_subcommand_options(self):
+        output = io.StringIO()
+        with redirect_stdout(output), self.assertRaises(SystemExit) as result:
+            git_relay.main(["--help"])
+        self.assertEqual(result.exception.code, 0)
+        help_text = output.getvalue()
+        for option in ("--profile", "--cache", "--no-cache", "--resume", "--no-resume",
+                       "--force", "--month", "--from", "--to", "fetch-all", "--limit"):
+            self.assertIn(option, help_text)
+        self.assertIn("git-relay fetch-all [-h] [--dry-run]", help_text)
+
     def test_clone_overrides_and_shared_history(self):
         with patch.object(git_relay, "clone") as clone, patch.object(git_relay, "prompt_branch") as prompt:
             code, _, _ = self.run_cli("clone", "--depth", "1", "--branch", "main",
@@ -65,7 +76,8 @@ class CliTests(TempCase):
 
     def test_traffic_filter_errors_and_reporting(self):
         relay_traffic.record("192.0.2.12", 20, 30)
-        self.assertIn("192.0.2.12\t20\t30", self.run_cli("traffic", "--month", "current")[1])
+        output = self.run_cli("traffic", "--month", "current")[1]
+        self.assertEqual(output.splitlines()[1].split(), ["192.0.2.12", "20", "B", "30", "B"])
         self.assertEqual(self.run_cli("traffic", "--month", "invalid")[0], 1)
         self.assertEqual(relay_history.entries(), [])
 

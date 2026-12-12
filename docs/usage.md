@@ -288,9 +288,7 @@ git-relay history --clear    # 清空历史
 
 ```text
 2026-11-25 21:48:05  git-relay -c /etc/git-relay/git-relay.toml config
-2026-11-25 21:47:41  git-relay clone --depth 1 https://github.com/ceph/ceph.git ceph
-    Downloaded: 9,437,184 B (avg 3,145,728 B/s)
-    Returned: 8,388,608 B (avg 4,194,304 B/s)
+2026-11-25 21:47:41  git-relay clone --depth 1 https://github.com/ceph/ceph.git ceph | Downloaded 9.0 MiB @ 3.0 MiB/s | Returned 8.0 MiB @ 4.0 MiB/s
 ```
 
 默认位置：`$XDG_STATE_HOME/git-relay/history`，未设置时为 `~/.local/state/git-relay/history`；Windows 下为 `%LOCALAPPDATA%\git-relay\history`。可用环境变量 `GIT_RELAY_HISTORY=/path/to/file` 指定其他位置（例如放进项目目录方便排查）。
@@ -306,6 +304,8 @@ git-relay history --clear    # 清空历史
 ## 中转流量统计
 
 在 Windows 打开 **Options → Traffic**，或在命令行运行 `git-relay traffic`，查看当前用户按中转地址累计的字节数。切换 IP 后，新旧地址会分别显示。
+
+显示时会自动选择合适的二进制单位，例如 KiB、MiB、GiB。历史记录的平均速度使用对应的每秒单位。
 
 可用 `git-relay traffic --month current` 看本月，或用 `--from` 和 `--to` 指定日期范围。缓存、续传、配置切换和批量 Fetch 的用法及边界见 [设计说明](relay-operations-design.md)。
 

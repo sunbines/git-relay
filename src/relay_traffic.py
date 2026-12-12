@@ -9,6 +9,7 @@ import os
 from pathlib import Path
 import sqlite3
 
+from relay_common import format_size
 from relay_history import state_directory
 
 
@@ -103,10 +104,14 @@ def totals(bounds: tuple[str, str] | None = None) -> list[tuple[str, int, int]]:
 
 
 def report(bounds: tuple[str, str] | None = None) -> str:
-    """Render the same byte counters for both command consoles."""
+    """Align traffic columns independently of terminal tab stops."""
     rows = totals(bounds)
     if not rows:
         return "No relay traffic recorded yet."
-    lines = ["Relay host\tDownloaded (bytes)\tReturned (bytes)"]
-    lines.extend(f"{host}\t{upstream:,}\t{returned:,}" for host, upstream, returned in rows)
-    return "\n".join(lines)
+    table = [("Relay host", "Downloaded", "Returned")]
+    table.extend((host, format_size(upstream), format_size(returned))
+                 for host, upstream, returned in rows)
+    host_width, download_width, return_width = (max(map(len, column)) for column in zip(*table))
+    return "\n".join(
+        f"{host:<{host_width}}  {upstream:>{download_width}}  {returned:>{return_width}}"
+        for host, upstream, returned in table)

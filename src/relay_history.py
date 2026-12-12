@@ -17,6 +17,8 @@ from datetime import datetime
 from pathlib import Path
 from typing import Iterable
 
+from relay_common import format_size
+
 MAX_ENTRIES = 1000      # trimmed once exceeded, to bound file growth
 KEEP_ENTRIES = 500
 DEFAULT_SHOW = 20
@@ -204,14 +206,15 @@ def recent(limit: int = DEFAULT_SHOW, path: Path | None = None,
 
 
 def format_entry(stamp: str, command: str, metrics: TransferMetrics | None) -> str:
-    """Display exact byte counts and transfer-time averages when measured."""
+    """Render one history row, scaling sizes and average rates independently."""
+    command = command.replace("\r", r"\r").replace("\n", r"\n")
     line = f"{stamp}  git-relay {command}"
     if metrics is not None:
         fields = (("Downloaded", metrics.upstream_bytes, metrics.upstream_ns),
                   ("Returned", metrics.returned_bytes, metrics.returned_ns))
         for label, count, duration in fields:
-            speed = f"{count * 1_000_000_000 / duration:,.0f} B/s" if duration else "n/a"
-            line += f"\n    {label}: {count:,} B (avg {speed})"
+            speed = f"{format_size(count * 1_000_000_000 / duration)}/s" if duration else "n/a"
+            line += f" | {label} {format_size(count)} @ {speed}"
     return line
 
 

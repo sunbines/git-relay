@@ -26,6 +26,7 @@ from pathlib import Path
 
 import tkinter as tk
 
+from git_relay import build_parser
 from relay_common import (
     BRANCH_PROMPT,
     BRANCH_PROMPT_SECONDS,
@@ -143,26 +144,6 @@ _CLONE_IGNORED = {
     "--single-branch", "--no-single-branch", "--progress", "--quiet", "-q",
     "--verbose", "-v", "--no-tags", "--tags",
 }
-
-
-_GIT_RELAY_USAGE = (
-    "Usage: git-relay [-c CONFIG] [--profile NAME] [--ssh-backend auto|openssh|paramiko] "
-    "[--verbose] <subcommand>\n"
-    "  clone <url> [dest] [--depth N] [--branch B] "
-    "[--recurse-submodules] [--jobs N] [--cache] [--resume] [--force] [--dry-run]\n"
-    "  submodules [dest] [--jobs N] [--dry-run]\n"
-    "  fetch | pull | push [dest] [--branch B] [--remote NAME] "
-    "[--mode relay|direct] [--dry-run]\n"
-    "  check                     check local/remote tools and the SSH connection\n"
-    "  config                    print the effective configuration\n"
-    "  history [N] [-n N] [--all] [--clear] [--path]\n"
-    f"    Shows up to {relay_history.DEFAULT_SHOW} entries by default, newest first.\n"
-    "  fetch-all [--dry-run]      fetch all configured repositories\n"
-    "  traffic [--month YYYY-MM] [--from YYYY-MM-DD] [--to YYYY-MM-DD]\n"
-    "  profiles                  list saved relay profiles\n"
-    "  --version | --help\n"
-    "Example: git-relay clone --depth 1 https://github.com/ceph/ceph.git ceph\n"
-    "    git-relay pull ceph --branch main\n")
 
 
 def _split_flags(argv: list[str], value_flags: set[str],
@@ -672,7 +653,20 @@ class RelayGUI(OptionsMixin, DialogMixin):
             bg="#2A2A2A", troughcolor=BG, activebackground="#404040",
             relief="flat", bd=0, highlightthickness=0, width=10)
         scrollbar.grid(row=0, column=1, sticky="ns")
-        self.log_text.configure(yscrollcommand=scrollbar.set)
+        horizontal = tk.Scrollbar(
+            log_wrap, orient="horizontal", command=self.log_text.xview,
+            bg="#2A2A2A", troughcolor=BG, activebackground="#404040",
+            relief="flat", bd=0, highlightthickness=0, width=10)
+
+        def update_horizontal(first: str, last: str) -> None:
+            horizontal.set(first, last)
+            if float(first) > 0 or float(last) < 1:
+                horizontal.grid(row=1, column=0, sticky="ew")
+            else:
+                horizontal.grid_remove()
+
+        self.log_text.configure(yscrollcommand=scrollbar.set, xscrollcommand=update_horizontal)
+        self.log_text.tag_configure("single_line", wrap="none")
         for name, color in (
             ("prompt", self.prompt_color), ("info", FG), ("dim", DIM),
             ("accent", CYAN), ("ok", GREEN), ("warn", YELLOW),
@@ -1574,16 +1568,8 @@ class RelayGUI(OptionsMixin, DialogMixin):
             "  clear | cls              clear the screen\n"
             "  exit | quit              exit\n"
             "  shell <command>          run a command in the shell\n"
-            "  git-relay <subcommand>   relay commands, same arguments as the command line\n"
-            "     clone <url> [dest] [--depth N] [--branch B] "
-            "[--recurse-submodules] [--jobs N] [--force] [--dry-run]\n"
-            "     submodules [dest] | fetch | pull | push [dest] "
-            "[--branch B] [--remote NAME] [--mode relay|direct]\n"
-            "     check | config | --version\n"
-            "     history [N] [-n N] [--all] [--clear] [--path]\n"
-            f"        latest {relay_history.DEFAULT_SHOW} by default, use -n 100 for more\n"
-            "     global options: -c CONFIG  --ssh-backend auto|openssh|paramiko  "
-            "--verbose\n"
+            "  git-relay --help         list relay commands and options\n"
+            "  git-relay COMMAND -h    show options for one relay command\n"
             "  git clone <url>          plain git, direct connection (no relay)\n"
             "Other commands are handed to Git Bash, for example:\n"
             "  ls  ll  cat  less  grep  find  cp  mv  rm  mkdir  touch  chmod\n"
@@ -1808,22 +1794,24 @@ class RelayGUI(OptionsMixin, DialogMixin):
             return "accent"
         return "info"
 
-    def _append(self, text: str) -> None:
+    def _append(self, text: str, *, single_line: bool = False) -> None:
         """Append text to the log, colouring each line and trimming old output."""
         normalized = text.replace("\r\n", "\n").replace("\r", "\n")
         # Decide before inserting: the new lines change the view fractions, so
         # asking afterwards would always look like "the user scrolled up".
         follow = self._at_bottom()
         segments = []
+        wrap_tags = ("single_line",) if single_line else ()
         for line in normalized.splitlines(keepends=True):
             has_newline = line.endswith("\n")
             body = line[:-1] if has_newline else line
             newline = "\n" if has_newline else ""
             tag = self._line_tag(body)
+            tags = (tag, *wrap_tags)
             if body.startswith(LOG_PREFIX):
-                segments.extend((LOG_PREFIX, "accent", body[len(LOG_PREFIX):] + newline, tag))
+                segments.extend((LOG_PREFIX, ("accent", *wrap_tags), body[len(LOG_PREFIX):] + newline, tags))
             else:
-                segments.extend((body + newline, tag))
+                segments.extend((body + newline, tags))
         if not segments:
             return
         self.log_text.configure(state="normal")
@@ -1866,6 +1854,9 @@ class RelayGUI(OptionsMixin, DialogMixin):
         index = 0
         while index < len(args):
             arg = args[index]
+            if arg == "--":
+                rest.extend(args[index:])
+                break
             if arg in ("-c", "--config"):
                 index += 1
                 if index >= len(args):
@@ -1893,7 +1884,8 @@ class RelayGUI(OptionsMixin, DialogMixin):
             elif arg == "--verbose":
                 self.verbose = True
             elif arg in ("-h", "--help", "help"):
-                self._append(_GIT_RELAY_USAGE)
+                command = rest[0].lower() if rest else ""
+                self._append(build_parser(command).format_help())
                 return
             elif arg in ("-V", "--version", "version"):
                 self._append(version_report() + "\n")
@@ -1920,7 +1912,7 @@ class RelayGUI(OptionsMixin, DialogMixin):
             self.backend_var.set(backend)
 
         if not rest:
-            self._append(_GIT_RELAY_USAGE)
+            self._append(build_parser().format_help())
             return
         sub = rest[0].lower()
         tail = rest[1:]
@@ -1965,7 +1957,7 @@ class RelayGUI(OptionsMixin, DialogMixin):
             self._append("[git-relay] already running inside the GUI\n")
         else:
             self._append(f"[git-relay] error: unknown subcommand: {sub}\n")
-            self._append(_GIT_RELAY_USAGE)
+            self._append(build_parser().format_help())
 
     def _relay_clone(self, argv: list[str]) -> None:
         """Run `git-relay clone` through the relay host, refusing what it cannot do."""
@@ -1975,11 +1967,8 @@ class RelayGUI(OptionsMixin, DialogMixin):
             self._append(f"[git-relay] error: {exc}\n")
             return
         if parsed is None:
-            self._append(
-                "[git-relay] error: git-relay clone does not accept these arguments; allowed: <url> [dest] "
-                "--depth N --branch B --recurse-submodules --jobs N "
-                "--cache --resume --force --dry-run\n"
-                "       for a plain direct clone use !git clone ...\n")
+            self._append("[git-relay] error: unsupported clone arguments\n"
+                         "       see git-relay clone --help for supported options\n")
             return
         if parsed["direct"]:
             self._append(
@@ -2192,7 +2181,8 @@ class RelayGUI(OptionsMixin, DialogMixin):
         if not items:
             self._append("[git-relay] no history yet, run a command first\n")
             return
-        self._append("\n".join(relay_history.format_entry(*item) for item in items) + "\n")
+        self._append("\n".join(relay_history.format_entry(*item) for item in items) + "\n",
+                     single_line=True)
 
     def _start_clone(self) -> None:
         """Validate fields, resolve the destination, then clone in the background."""

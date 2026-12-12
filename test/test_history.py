@@ -15,8 +15,14 @@ class HistoryTests(TempCase):
         self.assertEqual(older, ("2026-01-01 00:00:00", "check", None))
         output = history.format_entry(*latest)
         self.assertIn("clone 'my repo'", output)
-        self.assertIn("Downloaded: 1,000 B (avg 2,000 B/s)", output)
-        self.assertIn("Returned: 4,500 B (avg 3,000 B/s)", output)
+        self.assertIn("Downloaded 1000 B @ 2.0 KiB/s", output)
+        self.assertIn("Returned 4.4 KiB @ 2.9 KiB/s", output)
+        self.assertEqual(len(output.splitlines()), 1)
+
+    def test_history_selects_units_independently_for_size_and_speed(self):
+        metrics = history.TransferMetrics(3 << 30, 54 << 20, 500_000_000, 2_000_000_000)
+        output = history.format_entry("2026-12-01 12:00:00", "clone repo", metrics)
+        self.assertTrue(output.endswith("Downloaded 3.0 GiB @ 6.0 GiB/s | Returned 54.0 MiB @ 27.0 MiB/s"))
 
     def test_handoff_keeps_one_record_and_combines_transfer_attempts(self):
         with history.track(["fetch"]):
