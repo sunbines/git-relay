@@ -26,7 +26,6 @@ from pathlib import Path
 
 from relay_common import (
     DEFAULT_CONFIG,
-    VERSION,
     RelayError,
     configure_stdio,
     finish_progress_line,
@@ -34,6 +33,7 @@ from relay_common import (
     prompt_branch,
     render_config,
     resolve_dest,
+    version_report,
 )
 from relay_ops import (
     check,
@@ -44,6 +44,14 @@ from relay_ops import (
     push_remote,
 )
 import relay_history
+
+
+class VersionAction(argparse.Action):
+    """Collect version information only when requested."""
+
+    def __call__(self, parser, namespace, values, option_string=None):
+        print(version_report())
+        parser.exit()
 
 
 def build_parser() -> argparse.ArgumentParser:
@@ -86,8 +94,8 @@ def build_parser() -> argparse.ArgumentParser:
                         help="SSH implementation (default: auto)")
     parser.add_argument("--verbose", action="store_true",
                         help="show more output")
-    parser.add_argument("--version", action="version",
-                        version=f"git-relay {VERSION}")
+    parser.add_argument("--version", action=VersionAction, nargs=0,
+                        help="show the version, Git revision and runtime information")
     sub = parser.add_subparsers(dest="command", required=False)
 
     # Each subparser stores its command name in ``func``; main() dispatches on

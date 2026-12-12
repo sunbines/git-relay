@@ -228,7 +228,7 @@ export GIT_RELAY_PASSWORD='你的密码'
 ## 验证安装
 
 ```bash
-git-relay --version        # 版本号，例如 git-relay 1.4
+git-relay --version        # 版本号、Git 提交和运行环境
 git-relay config           # 配置文件 + 环境变量 + 默认值的合并结果
 git-relay check            # 检查本地 git/ssh 和远端所需命令
 ```

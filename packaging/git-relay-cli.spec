@@ -1,6 +1,7 @@
 # -*- mode: python ; coding: utf-8 -*-
 import importlib.util
 from pathlib import Path
+from runpy import run_path
 
 from PyInstaller.utils.hooks import collect_data_files, collect_submodules
 
@@ -9,7 +10,8 @@ SRC = ROOT / "src"
 
 hiddenimports = ["git_relay_gui", "git_relay_gui_common",
                  "git_relay_gui_options", "relay_history"]
-datas = []
+metadata_data = run_path(str(ROOT / "packaging" / "build_metadata.py"))["metadata_data"]
+datas = [metadata_data(ROOT, Path(workpath))]
 
 # 图标：一份嵌进 exe 资源（资源管理器/任务栏），一份作为数据文件随包携带，
 # 供 Tk 在运行时设置窗口标题栏图标。

@@ -27,6 +27,7 @@ import tkinter as tk
 
 from relay_common import (
     VERSION,
+    version_report,
     CloneOptions,
     GitOptions,
     RelayError,
@@ -1823,7 +1824,7 @@ class RelayGUI(OptionsMixin, DialogMixin):
                 self._append(_GIT_RELAY_USAGE)
                 return
             elif arg in ("-V", "--version", "version"):
-                self._append(f"git-relay {VERSION}\n")
+                self._append(version_report() + "\n")
                 return
             else:
                 rest.append(arg)

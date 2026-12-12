@@ -2,7 +2,9 @@
 
 from __future__ import annotations
 
+import json
 import os
+import platform
 import posixpath
 import shutil
 import subprocess
@@ -12,16 +14,82 @@ import tempfile
 import threading
 import time
 from dataclasses import dataclass
+from datetime import datetime, timezone
 from pathlib import Path, PurePosixPath
 
 from toml_parse import parse_toml
 
-VERSION = "1.4"
+VERSION = "1.5"
 MIB = 1 << 20
 DEFAULT_DOWNLOAD_DIR = "/root"
 PASSWORD_ENV = "GIT_RELAY_PASSWORD"
 
 DEFAULT_CONFIG = Path("/etc/git-relay/git-relay.toml")
+BUILD_METADATA_FILE = "git-relay-build.json"
+
+
+def checkout_revision(root: Path) -> dict[str, str]:
+    """Read the current commit from the project's own checkout, if available."""
+    if not (root / ".git").exists():
+        return {}
+
+    def git_output(*args: str) -> str:
+        return subprocess.check_output(
+            ["git", "-C", str(root), *args], stderr=subprocess.DEVNULL,
+            encoding="utf-8", errors="replace", timeout=3,
+            creationflags=getattr(subprocess, "CREATE_NO_WINDOW", 0),
+        )
+
+    try:
+        commit, committed_at, subject = git_output(
+            "-c", "i18n.logOutputEncoding=UTF-8",
+            "log", "-1", "--format=%H%x00%cI%x00%s",
+        ).rstrip("\r\n").split("\0", 2)
+    except (OSError, subprocess.SubprocessError, ValueError):
+        return {}
+    revision = {"commit": commit, "committed_at": committed_at, "subject": subject}
+    try:
+        if git_output("status", "--porcelain", "--untracked-files=no").strip():
+            revision["modified"] = "yes"
+    except (OSError, subprocess.SubprocessError):
+        pass
+    return revision
+
+
+def capture_build_metadata(root: Path, folder: Path) -> Path:
+    """Write version provenance to the PyInstaller work directory."""
+    metadata = checkout_revision(root)
+    metadata["built_at"] = datetime.now(timezone.utc).isoformat(timespec="seconds")
+    folder.mkdir(parents=True, exist_ok=True)
+    path = folder / BUILD_METADATA_FILE
+    path.write_text(json.dumps(metadata), encoding="utf-8")
+    return path
+
+
+def version_report() -> str:
+    """Report the release, Git revision and runtime for CLI and GUI users."""
+    if getattr(sys, "frozen", False):
+        path = Path(__file__).with_name(BUILD_METADATA_FILE)
+        try:
+            metadata = json.loads(path.read_text(encoding="utf-8"))
+        except (OSError, ValueError):
+            metadata = {}
+    else:
+        metadata = checkout_revision(Path(__file__).resolve().parents[1])
+
+    lines = [f"git-relay v{VERSION}"]
+    if metadata.get("commit"):
+        modified = " (tracked files modified)" if metadata.get("modified") else ""
+        lines.append(f"Commit: {metadata['commit']}{modified}")
+        lines.append(f"Commit date: {metadata['committed_at']}")
+        lines.append(f"Commit subject: {metadata['subject']}")
+    else:
+        lines.append("Commit: unavailable")
+    if metadata.get("built_at"):
+        lines.append(f"Built: {metadata['built_at']}")
+    lines.append(f"Python: {platform.python_version()}")
+    lines.append(f"Platform: {platform.system()} {platform.release()} ({platform.machine()})")
+    return "\n".join(lines)
 
 
 class RelayError(RuntimeError):

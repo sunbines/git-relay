@@ -92,8 +92,8 @@ dist\
 静默安装（脚本或批量部署用）：
 
 ```bat
-git-relay-setup-1.4.exe /VERYSILENT /SUPPRESSMSGBOXES /NORESTART /CURRENTUSER
-git-relay-setup-1.4.exe /VERYSILENT /SUPPRESSMSGBOXES /NORESTART /ALLUSERS /TASKS="desktopicon"
+git-relay-setup-1.5.exe /VERYSILENT /SUPPRESSMSGBOXES /NORESTART /CURRENTUSER
+git-relay-setup-1.5.exe /VERYSILENT /SUPPRESSMSGBOXES /NORESTART /ALLUSERS /TASKS="desktopicon"
 ```
 
 退出码：`0` 成功；`7` git-relay 正在运行且没能自动关闭；其它非零值含义见 [Inno Setup 文档的 Setup Exit Codes](https://jrsoftware.org/ishelp/index.php?topic=setupexitcodes)。
