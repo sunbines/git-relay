@@ -66,7 +66,7 @@ MIN_FONT_SIZE, MAX_FONT_SIZE = 8, 20
 DEFAULT_WIN_WIDTH, DEFAULT_WIN_HEIGHT = 900, 560
 MAX_COLS, MAX_ROWS = 400, 300
 # Pages of the Options dialog, in display order.
-OPTIONS_PAGES = ("Connection", "Appearance", "Text", "Window")
+OPTIONS_PAGES = ("Connection", "Appearance", "Text", "Window", "Traffic", "Profiles", "Repositories")
 LIGHT_LIST_BG = "#FFFFFF"
 LIGHT_SELECT = "#CCE8FF"
 REPO_URL = "https://github.com/sunbines/git-relay"
@@ -159,6 +159,7 @@ def _read_ui_settings(path: Path) -> dict:
     """
     settings = {"color": GREEN, "font_size": DEFAULT_FONT_SIZE,
                 "cols": 0, "rows": 0, "right_click_copy_paste": False,
+                "force_clone": False,
                 "window_opacity": DEFAULT_WINDOW_OPACITY}
     try:
         data = parse_toml(path.read_text(encoding="utf-8"))
@@ -167,6 +168,7 @@ def _read_ui_settings(path: Path) -> dict:
         return settings
     ui = data.get("ui") or {}
     settings["right_click_copy_paste"] = ui.get("right_click_copy_paste") is True
+    settings["force_clone"] = ui.get("force_clone") is True
     opacity = ui.get("window_opacity")
     if type(opacity) is int and MIN_WINDOW_OPACITY <= opacity <= DEFAULT_WINDOW_OPACITY:
         settings["window_opacity"] = opacity
@@ -195,7 +197,8 @@ def save_config(path: Path, remote: Remote, options: CloneOptions,
                 git: GitOptions, prompt_color: str = GREEN,
                 font_size: int = DEFAULT_FONT_SIZE, cols: int = 0,
                 rows: int = 0, *, right_click_copy_paste: bool = False,
-                window_opacity: int = DEFAULT_WINDOW_OPACITY) -> None:
+                window_opacity: int = DEFAULT_WINDOW_OPACITY,
+                force_clone: bool = False) -> None:
     """Persist the config file without ever writing the password to disk."""
     lines = [
         "# git-relay 配置（由图形界面保存，不包含密码）",
@@ -205,6 +208,7 @@ def save_config(path: Path, remote: Remote, options: CloneOptions,
         f"host = {_toml_string(remote.host)}",
         f"user = {_toml_string(remote.user)}",
         f"port = {remote.port}",
+        f"traffic_budget_bytes = {remote.traffic_budget_bytes}",
     ]
     if remote.key:
         lines.append(f"key = {_toml_string(remote.key)}")
@@ -217,11 +221,16 @@ def save_config(path: Path, remote: Remote, options: CloneOptions,
         f"recurse_submodules = {str(options.recurse_submodules).lower()}",
         f"remote_git = {_toml_string(options.remote_git)}",
         f"download_dir = {_toml_string(options.download_dir)}",
+        f"cache = {str(options.cache).lower()}",
+        f"resume = {str(options.resume).lower()}",
+        f"resume_max_bytes = {options.resume_max_bytes}",
         "",
         "[git]",
         f"mode = {_toml_string(git.mode)}",
         f"remote = {_toml_string(git.remote)}",
         f"cache_dir = {_toml_string(git.cache_dir)}",
+        f"repo_dir = {_toml_string(git.repo_dir)}",
+        "repositories = [" + ", ".join(_toml_string(repo) for repo in git.repositories) + "]",
         "",
         "[ui]",
         f"prompt_color = {_toml_string(prompt_color)}",
@@ -230,6 +239,7 @@ def save_config(path: Path, remote: Remote, options: CloneOptions,
         f"rows = {rows}",
         f"right_click_copy_paste = {str(right_click_copy_paste).lower()}",
         f"window_opacity = {window_opacity}",
+        f"force_clone = {str(force_clone).lower()}",
         "",
     ]
     path.parent.mkdir(parents=True, exist_ok=True)

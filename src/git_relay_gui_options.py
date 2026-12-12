@@ -12,9 +12,15 @@ from dataclasses import replace
 from pathlib import Path
 
 import tkinter as tk
-from tkinter import colorchooser, filedialog, font as tkfont, ttk
+from tkinter import colorchooser, filedialog, font as tkfont, simpledialog, ttk
 
-from relay_common import CloneOptions, GitOptions, RelayError, Remote, load_config
+import relay_history
+import relay_traffic
+
+from relay_common import (
+    CloneOptions, GitOptions, RelayError, Remote, config_relative_path,
+    configured_sync_repo, load_config, profile_path, profiles_directory,
+)
 from relay_ops import check
 from relay_ssh import validate_remote
 
@@ -142,6 +148,9 @@ class OptionsMixin:
         self._build_options_appearance(self.options_pages["Appearance"])
         self._build_options_text(self.options_pages["Text"])
         self._build_options_window(self.options_pages["Window"])
+        self._build_options_traffic(self.options_pages["Traffic"])
+        self._build_options_profiles(self.options_pages["Profiles"])
+        self._build_options_repositories(self.options_pages["Repositories"])
 
         # Show the result above the buttons: the dialog covers the log,
         # so anything written there reads as "the click did nothing".
@@ -219,6 +228,20 @@ class OptionsMixin:
         self._hint(local, "Without a target directory, git-relay clone downloads to\n"
                           "<download directory>/<repository name>; empty means the "
                           "current directory", 1)
+        self._check(local, "Delete existing destination before cloning",
+                    self.force_clone_var).grid(row=2, column=0, columnspan=4,
+                                               sticky="w", pady=4)
+        self._check(local, "Reuse remote clone cache", self.clone_cache_var).grid(
+            row=3, column=0, columnspan=4, sticky="w", pady=2)
+        self._check(local, "Resume interrupted clone transfers", self.clone_resume_var).grid(
+            row=4, column=0, columnspan=4, sticky="w", pady=2)
+
+        sync = self._section(page, 2, "Sync repository")
+        self._field(sync, 0, "Directory", self.repo_dir_var, span=2)
+        self._button(sync, "Browse...", self._browse_repo_dir).grid(
+            row=0, column=3, sticky="w", padx=(10, 0), pady=4)
+        self._hint(sync, "Default local repository for fetch, pull and push.\n"
+                         "Leave empty to use the current session's repository.", 1)
 
     def _build_options_appearance(self, page: ttk.Frame) -> None:
         """Build the prompt colour and mouse settings."""
@@ -302,6 +325,121 @@ class OptionsMixin:
         self.root.attributes("-alpha", percent / 100)
         self.opacity_label.configure(text=f"{percent}%")
 
+    def _build_options_traffic(self, page: ttk.Frame) -> None:
+        filters = self._section(page, 0, "Period")
+        self.traffic_period = tk.StringVar(value="All time")
+        self.traffic_from = tk.StringVar()
+        self.traffic_to = tk.StringVar()
+        periods = ttk.Combobox(filters, textvariable=self.traffic_period, state="readonly", width=13,
+                               values=("All time", "This month", "Last month", "Custom"))
+        periods.grid(row=0, column=0, columnspan=2, sticky="w")
+        periods.bind("<<ComboboxSelected>>", lambda _event: self._refresh_traffic())
+        self._field(filters, 1, "From (YYYY-MM-DD)", self.traffic_from)
+        self._field(filters, 2, "To (YYYY-MM-DD)", self.traffic_to)
+        self._field(filters, 3, "Monthly budget (bytes)", self.traffic_budget_var)
+        meter = self._section(page, 1, "Relay traffic by address")
+        meter.columnconfigure(0, weight=1)
+        columns = ("host", "upstream", "returned")
+        self.traffic_table = ttk.Treeview(meter, columns=columns, show="headings", height=8)
+        for name, title, width in zip(columns,
+                ("Relay host", "Downloaded (bytes)", "Returned (bytes)"), (145, 135, 135)):
+            anchor = "w" if name == "host" else "e"
+            self.traffic_table.heading(name, text=title, anchor=anchor)
+            self.traffic_table.column(name, width=width, anchor=anchor)
+        self.traffic_table.grid(row=0, column=0, sticky="ew")
+        scrollbar = ttk.Scrollbar(meter, command=self.traffic_table.yview)
+        scrollbar.grid(row=0, column=1, sticky="ns")
+        self.traffic_table.configure(yscrollcommand=scrollbar.set)
+        self.traffic_status = self._label(meter, "", LIGHT_DIM)
+        self.traffic_status.grid(row=1, column=0, sticky="w", pady=4)
+        self._button(meter, "Refresh", self._refresh_traffic).grid(row=2, column=0, sticky="e")
+        self._hint(meter, "Downloaded: upstream Git packs received by the relay.\n"
+                          "Returned: archives and bundles received from the relay.", 3)
+
+    def _refresh_traffic(self) -> None:
+        for row in self.traffic_table.get_children():
+            self.traffic_table.delete(row)
+        try:
+            view = self.traffic_period.get()
+            if view == "Custom":
+                bounds = relay_traffic.period(start=self.traffic_from.get().strip(),
+                                              end=self.traffic_to.get().strip())
+            else:
+                bounds = relay_traffic.period(month={"This month": "current",
+                                                     "Last month": "previous"}.get(view, ""))
+            rows = relay_traffic.totals(bounds)
+        except (OSError, ValueError) as exc:
+            self.traffic_status.configure(text=str(exc))
+            return
+        for host, upstream, returned in rows:
+            self.traffic_table.insert("", "end", values=(host, f"{upstream:,}", f"{returned:,}"))
+        self.traffic_status.configure(text="" if rows else "No relay traffic recorded yet.")
+
+    def _build_options_profiles(self, page: ttk.Frame) -> None:
+        group = self._section(page, 0, "Relay profiles")
+        self.profile_choice = ttk.Combobox(group, state="readonly", width=22)
+        self.profile_choice.grid(row=0, column=0, sticky="w")
+        self._button(group, "Load", self._open_profile).grid(row=0, column=1, padx=6)
+        self._button(group, "Save as…", self._save_profile).grid(row=0, column=2)
+        self._hint(group, "Save the current Options as a named profile, then select it here.\n"
+                          "Passwords are entered again or supplied by the environment.", 1)
+
+    def _refresh_profiles(self) -> None:
+        names = [path.stem for path in sorted(profiles_directory(self.base_config_path).glob("*.toml"))]
+        self.profile_choice.configure(values=["(Main config)", *names])
+        active = self.config_path.stem if self.config_path.parent.name == "profiles" else "(Main config)"
+        self.profile_choice.set(active)
+
+    def _open_profile(self) -> None:
+        if self.running or self.shell_running or self.pending_prompt is not None:
+            self._set_options_status("Wait for the current command before switching profiles.", error=True)
+            return
+        name = self.profile_choice.get()
+        try:
+            path = (self.base_config_path if name == "(Main config)"
+                    else profile_path(self.base_config_path, name))
+        except RelayError as exc:
+            self._set_options_status(str(exc), error=True)
+            return
+        if self._load_config_from(str(path)):
+            self._refresh_profiles()
+            self._set_options_status(f"Loaded {path}")
+
+    def _save_profile(self) -> None:
+        name = simpledialog.askstring("Save relay profile", "Profile name", parent=self.options_win)
+        if not name:
+            return
+        try:
+            path = profile_path(self.base_config_path, name.strip(), must_exist=False)
+            if path.exists():
+                raise RelayError("That profile already exists. Load it and use Apply to update it.")
+        except RelayError as exc:
+            self._set_options_status(str(exc), error=True)
+            return
+        if self._save_settings(path):
+            self._refresh_profiles()
+
+    def _build_options_repositories(self, page: ttk.Frame) -> None:
+        group = self._section(page, 0, "Batch fetch")
+        self.repo_list = tk.Text(group, height=9, width=45, wrap="none")
+        self.repo_list.grid(row=0, column=0, columnspan=4, sticky="ew")
+        self._button(group, "Add folder…", self._add_batch_repo).grid(row=1, column=0, sticky="w")
+        self._button(group, "Fetch all", self._fetch_batch_from_options).grid(row=1, column=3, sticky="e")
+        self._hint(group, "One local repository per line.", 2)
+
+    def _add_batch_repo(self) -> None:
+        path = filedialog.askdirectory(parent=self.options_win, title="Choose a repository")
+        if path:
+            head = "\n" if self.repo_list.get("1.0", "end-1c") else ""
+            self.repo_list.insert("end", head + path)
+
+    def _fetch_batch_from_options(self) -> None:
+        with relay_history.track(["fetch-all"]):
+            if self._start_fetch_all():
+                self._hide_options()
+            else:
+                self._set_options_status("Batch fetch could not start. Check the terminal message.", error=True)
+
     def _size_spinbox(self, parent: tk.Widget, variable: tk.StringVar,
                       minimum: int, maximum: int,
                       command) -> ttk.Spinbox:
@@ -324,7 +462,12 @@ class OptionsMixin:
             self.options_nav_canvas.itemconfigure(
                 rows[1],
                 fill=LIGHT_SELECT if selected else self.options_bg)
-        self.options_pages[OPTIONS_PAGES[self.options_page_index]].tkraise()
+        page = OPTIONS_PAGES[self.options_page_index]
+        self.options_pages[page].tkraise()
+        if page == "Traffic":
+            self._refresh_traffic()
+        elif page == "Profiles":
+            self._refresh_profiles()
 
     def _pick_options_page(self, event) -> None:
         """Switch to the page whose row was clicked in the dotted list."""
@@ -382,16 +525,23 @@ class OptionsMixin:
         self.password_var.set(self.remote.password)
         self.key_var.set(self.remote.key)
         self.backend_var.set(self.remote.backend)
+        self.traffic_budget_var.set(str(self.remote.traffic_budget_bytes))
         self.depth_var.set(str(self.options.depth))
         self.branch_var.set(self.options.branch)
         self.recurse_var.set(self.options.recurse_submodules)
+        self.clone_cache_var.set(self.options.cache)
+        self.clone_resume_var.set(self.options.resume)
         self.mode_var.set(self.git.mode)
+        self.repo_dir_var.set(self.git.repo_dir)
+        self.repo_list.delete("1.0", "end")
+        self.repo_list.insert("1.0", "\n".join(self.git.repositories))
         self._apply_prompt_color(self.config_prompt_color)
         self._apply_font_size(self.config_font_size)
         self._apply_window_size(self.config_window_cols,
                                 self.config_window_rows)
         self._sync_size_vars()
         self.right_click_copy_paste_var.set(self.right_click_copy_paste)
+        self.force_clone_var.set(self.force_clone)
         self.opacity_scale.set(self.config_window_opacity)
         self._preview_opacity(str(self.config_window_opacity))
         # A Linux-only value such as "/root" (the CLI default) is unusable
@@ -565,6 +715,15 @@ class OptionsMixin:
         if path:
             self.dir_var.set(os.path.normpath(path))
 
+    def _browse_repo_dir(self) -> None:
+        """Let the user select a local work tree for sync operations."""
+        initial = configured_sync_repo(self._git_from_fields(), self.config_path)
+        path = filedialog.askdirectory(
+            title="Select default sync repository", parent=self.options_win,
+            initialdir=str(initial if initial and initial.is_dir() else self.cwd))
+        if path:
+            self.repo_dir_var.set(os.path.normpath(path))
+
     def _default_clone_base(self) -> Path:
         """Pick where a clone without an explicit dest lands.
 
@@ -592,6 +751,12 @@ class OptionsMixin:
             port = int(self.port_var.get().strip())
         except ValueError:
             raise RelayError("port must be an integer")
+        try:
+            budget = int(self.traffic_budget_var.get().strip() or "0")
+        except ValueError:
+            raise RelayError("monthly traffic budget must be a whole number of bytes")
+        if budget < 0:
+            raise RelayError("monthly traffic budget cannot be negative")
         remote = Remote(
             host=self.host_var.get().strip(),
             user=self.user_var.get().strip(),
@@ -599,6 +764,7 @@ class OptionsMixin:
             password=self.password_var.get(),
             key=self.key_var.get().strip(),
             backend=self.backend_var.get() or "auto",
+            traffic_budget_bytes=budget,
         )
         validate_remote(remote)
         return remote
@@ -624,27 +790,39 @@ class OptionsMixin:
             branch=self.branch_var.get().strip(),
             recurse_submodules=bool(self.recurse_var.get()),
             download_dir=download_dir,
+            cache=self.clone_cache_var.get(),
+            resume=self.clone_resume_var.get(),
         )
 
     def _git_from_fields(self) -> GitOptions:
-        """Return GitOptions carrying the mode selected in the dialog."""
-        return replace(self.git, mode=self.mode_var.get() or "relay")
+        """Read the sync defaults from the current GUI fields."""
+        return replace(self.git, mode=self.mode_var.get() or "relay",
+                       repo_dir=self.repo_dir_var.get().strip(),
+                       repositories=tuple(line.strip() for line in
+                                          self.repo_list.get("1.0", "end-1c").splitlines()
+                                          if line.strip()))
 
-    def _save_settings(self) -> bool:
+    def _save_settings(self, profile_target: Path | None = None) -> bool:
         """Validate and persist the config, leaving the password out; True on success."""
         try:
             remote = self._remote_from_fields()
             options = self._options_from_fields()
             git = self._git_from_fields()
+            if profile_target is not None:
+                repo_dir = configured_sync_repo(git, self.config_path)
+                git = replace(git, repo_dir=str(repo_dir) if repo_dir else "",
+                              repositories=tuple(str(config_relative_path(repo, self.config_path))
+                                                 for repo in git.repositories))
             right_click_copy_paste = self.right_click_copy_paste_var.get()
+            force_clone = self.force_clone_var.get()
             window_opacity = round(self.opacity_scale.get())
             # The password is never persisted: it lives in memory or in
             # GIT_RELAY_PASSWORD.
-            save_config(self.config_path, remote, options, git,
+            save_config(profile_target or self.config_path, remote, options, git,
                         self.prompt_color, self.font_size,
                         self.window_cols, self.window_rows,
                         right_click_copy_paste=right_click_copy_paste,
-                        window_opacity=window_opacity)
+                        window_opacity=window_opacity, force_clone=force_clone)
         except Exception as exc:
             self._set_options_status(f"Save failed: {exc}", error=True)
             self._error(f"cannot save the settings: {exc}")
@@ -657,7 +835,11 @@ class OptionsMixin:
         self.config_window_cols = self.window_cols
         self.config_window_rows = self.window_rows
         self.right_click_copy_paste = right_click_copy_paste
+        self.force_clone = force_clone
         self.config_window_opacity = window_opacity
+        if profile_target is not None:
+            self.config_path = profile_target
+            self._fill_fields_from_memory()
         self._refresh_prompt()
         self._set_options_status(f"Saved to {self.config_path}")
         self._append(f"[gui] settings saved (password not stored): {self.config_path}\n")
@@ -700,7 +882,12 @@ class OptionsMixin:
         self.remote, self.options, self.git = remote, options, git
         self.config_path = path
         ui_settings = _read_ui_settings(path)
+        self.config_prompt_color = ui_settings["color"]
+        self.config_font_size = ui_settings["font_size"]
+        self.config_window_cols = ui_settings["cols"]
+        self.config_window_rows = ui_settings["rows"]
         self.right_click_copy_paste = ui_settings["right_click_copy_paste"]
+        self.force_clone = ui_settings["force_clone"]
         self.config_window_opacity = ui_settings["window_opacity"]
         self._apply_config()
         self._append(f"[git-relay] switched to config file: {path}\n")

@@ -67,7 +67,7 @@ git-relay history -n 20
 
 `fetch` / `pull` / `push`（包括 `git fetch` 这类直连命令）会自动补上 `--progress`（已经写了 `--progress` 或 `-q` 时不动）。git 默认只在 stderr 是终端时输出进度，而这里的输出走管道，补参数后进度才能取到：百分比和传输速率显示在左下状态栏，日志里只保留阶段节点与最终结果，不会被成百上千次刷新刷屏。中转任务同样如此：远端 `git clone` 的百分比与 SSH 传输速率都在状态栏原地刷新。没有进度输出的长命令，状态栏会显示已运行时长（`running 12s`），便于判断是慢还是卡死。提示符文字只显示目录，不会突然多出一段会闪动的运行状态；但运行超过约 0.3 秒后，提示符和输入框会变暗、暂时不能输入，像 Linux 终端那样表示“命令还没返回”，短命令则不会闪。终端里的输出、状态栏和提示信息全部是英文，与 Git Bash 一致。
 
-`git-relay clone` 不带 `--branch` 时，窗口里也会像命令行一样问 `branch to clone (Enter = default branch):`：此时提示符变成 `branch>`，输入分支名后回车继续，直接回车用仓库默认分支；Ctrl+C 取消提问。这个问题不会在后台克隆开始后才冒出来。
+`git-relay clone` 未指定分支时，终端会显示 10 秒倒计时。按回车或一直不输入，都会使用仓库默认分支。开始输入后停止倒计时，按回车确认分支名，或按 Ctrl+C 取消。
 
 其它需要交互输入的程序（`ssh` 密码提示、`vi`、`top`）依赖真正的 TTY，当前终端不支持，请在本机 Git Bash 窗口里执行。
 
@@ -90,7 +90,9 @@ git-relay history -n 20
 
 **保存目录**决定 `git-relay clone <url>` 省略目标目录时仓库落在哪：下载到 `<保存目录>/<仓库名>`，目录不存在会自动创建；留空则用当前目录。命令里显式写了目标目录时以命令为准。
 
-仓库地址、单个仓库的目标目录、`depth` / `branch` / 子模块 / `mode` 等克隆选项不再出现在设置窗口里，统一在终端用命令参数给出，例如 `git-relay clone --depth 1 --branch main <url> <dest>`。右键菜单中的 **Fetch / Pull / Push** 作用于当前目录（或最近一次 `cd` 进入 / 克隆出来的仓库）。
+在 **Options → Connection → Download directory** 勾选 **Delete existing destination before cloning**，保存后图形界面的克隆会先删除已有目标目录。这个选项默认关闭；只想替换一次时，可以在命令中加 `--force`。
+
+克隆时可以通过命令参数指定仓库地址、目标目录、深度和分支，例如 `git-relay clone --depth 1 --branch main <url> <dest>`。在 **Options → Connection → Sync repository** 可以设置 **Fetch / Pull / Push** 的默认本地仓库。
 
 右键菜单每一项都标着对应的快捷键，不用打开菜单也能直接按：
 
@@ -246,13 +248,19 @@ sudo mv /tmp/git-relay.toml /etc/git-relay/git-relay.toml
   https://github.com/example/project.git
 ```
 
-不传 `--branch` 时，命令会在交互终端里提示输入分支，**直接回车表示使用仓库默认分支**：
+不传 `--branch` 时，交互终端会提示输入分支并显示 **10 秒倒计时**。按回车或在倒计时结束前一直不输入，都使用默认分支。开始输入后倒计时停止，按回车确认。
 
 ```text
-branch to clone (Enter = default branch): 
+branch to clone (Enter = default branch) [10s]:
 ```
 
 脚本、管道、CI 等非交互环境不会提示，直接按默认分支克隆，不会阻塞等待输入。环境变量 `GIT_RELAY_BRANCH` 仍可作为单次运行的默认值。
+
+要重新克隆到已有目录，显式指定 `--force`。实际克隆开始前，已有目标目录及其内容会被删除。加上 `--dry-run` 可以预览操作。
+
+```bash
+git-relay clone --force https://github.com/example/project.git project
+```
 
 `[clone]` 里的 `branch` 配置项已废弃：它会作为全局默认给每次 clone 都加上 `--branch`，遇到默认分支不同的仓库会直接失败（`Remote branch X not found in upstream origin`）。旧配置里残留的 `branch` 会被忽略并打印警告，克隆行为不受影响。
 
@@ -276,11 +284,13 @@ git-relay history --path     # 只打印历史文件位置
 git-relay history --clear    # 清空历史
 ```
 
-每行是「执行时间 + 完整命令」，时间精确到秒（`YYYY-MM-DD HH:MM:SS`）。列表按时间**倒序**，第一行是最近一次执行的命令，越往下越早：
+每条记录显示执行时间和完整命令，最近完成的命令排在最前。有中转计量数据时，还会显示本次下载和回传的字节数及平均速度：
 
 ```text
 2026-11-25 21:48:05  git-relay -c /etc/git-relay/git-relay.toml config
 2026-11-25 21:47:41  git-relay clone --depth 1 https://github.com/ceph/ceph.git ceph
+    Downloaded: 9,437,184 B (avg 3,145,728 B/s)
+    Returned: 8,388,608 B (avg 4,194,304 B/s)
 ```
 
 默认位置：`$XDG_STATE_HOME/git-relay/history`，未设置时为 `~/.local/state/git-relay/history`；Windows 下为 `%LOCALAPPDATA%\git-relay\history`。可用环境变量 `GIT_RELAY_HISTORY=/path/to/file` 指定其他位置（例如放进项目目录方便排查）。
@@ -288,9 +298,21 @@ git-relay history --clear    # 清空历史
 说明：
 
 - 记录的是命令行参数；带空格的参数以 shell 引号形式保存，可直接复制重跑。历史文件按 `0600` 创建，避免 URL 里的 token 被其他用户读到。
-- `history` 和 `gui` 自身不计入历史。时间戳在命令结束时写入，格式为 `YYYY-MM-DD HH:MM:SS`，显示时不在本地做时区换算。
+- `history`、`traffic` 和 `gui` 自身不计入历史。时间戳在命令结束时写入，格式为 `YYYY-MM-DD HH:MM:SS`。
+- 下载速度按收到的上游 Git pack 字节除以中转机的 Git 下载命令耗时计算。回传速度按本机收到的内容字节除以首批数据到接收结束的时间计算。同一命令的重试和多段传输合并统计。旧记录保留原样，速度缺失时显示 `n/a`。
 - 写入失败（只读家目录、磁盘满）会静默跳过，不影响主命令。
 - 文件超过 1000 条时自动裁剪为最近 500 条。
+
+## 中转流量统计
+
+在 Windows 打开 **Options → Traffic**，或在命令行运行 `git-relay traffic`，查看当前用户按中转地址累计的字节数。切换 IP 后，新旧地址会分别显示。
+
+可用 `git-relay traffic --month current` 看本月，或用 `--from` 和 `--to` 指定日期范围。缓存、续传、配置切换和批量 Fetch 的用法及边界见 [设计说明](relay-operations-design.md)。
+
+- **Downloaded** 统计中转主机从上游 Git 仓库收到的 pack 字节，适用于中转克隆、拉取更新和子模块下载。
+- **Returned** 统计本机通过 SSH 从中转主机收到的压缩归档和 bundle 字节。
+
+统计从使用此版本后开始，每次传输结束时写入本机。它统计的是内容字节，云服务账单中的协议开销、其他程序的流量和其他客户端的流量需在服务商控制台查看。默认文件为 Windows 的 `%LOCALAPPDATA%\git-relay\traffic.sqlite3` 或 Linux 的 `$XDG_STATE_HOME/git-relay/traffic.sqlite3`（未设置时在 `~/.local/state` 下）。可用 `GIT_RELAY_TRAFFIC` 指定其他文件。
 
 ## 同步已有仓库（fetch / pull / push）
 
@@ -317,7 +339,10 @@ git-relay history --clear    # 清空历史
 mode = "relay"            # relay / direct
 remote = "origin"         # 本地 git 远程名
 # cache_dir = ""          # 远端镜像缓存目录（默认 ~/.cache/git-relay）
+repo_dir = "D:/work/ceph" # 默认执行同步命令的本地仓库，Linux 也可填写 /home/you/ceph
 ```
+
+`git-relay fetch`、`git-relay pull` 和 `git-relay push` 省略目标时使用 `repo_dir`。相对路径以配置文件所在目录为基准。显式指定目标（例如 `git-relay pull .`）会优先使用该目标。留空时，命令行使用当前目录，Windows 图形界面沿用当前会话的仓库。
 
 Windows 命令行：
 
@@ -394,6 +419,7 @@ python3 src/git_relay.py check
 | `GIT_RELAY_GIT_MODE` | 同步方式 `relay` / `direct` |
 | `GIT_RELAY_GIT_REMOTE` | 本地 git 远程名 |
 | `GIT_RELAY_GIT_CACHE_DIR` | 远端镜像缓存目录 |
+| `GIT_RELAY_GIT_REPO_DIR` | 省略目标时用于 fetch / pull / push 的本地仓库 |
 
 ## 退出码
 

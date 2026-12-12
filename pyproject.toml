@@ -37,8 +37,12 @@ py-modules = [
     "git_relay",
     "git_relay_gui",
     "git_relay_gui_launcher",
+    "git_relay_gui_common",
+    "git_relay_gui_options",
     "relay_common",
     "relay_history",
+    "relay_traffic",
+    "relay_resume",
     "relay_ops",
     "relay_ssh",
     "toml_parse",
@@ -46,3 +50,6 @@ py-modules = [
 
 [tool.setuptools.dynamic]
 version = { attr = "relay_common.VERSION" }
+
+[tool.setuptools.data-files]
+"share/man/man1" = ["man/git-relay.1"]

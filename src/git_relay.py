@@ -27,10 +27,14 @@ from pathlib import Path
 from relay_common import (
     DEFAULT_CONFIG,
     RelayError,
+    config_relative_path,
     configure_stdio,
+    configured_sync_repo,
     finish_progress_line,
     load_config,
     prompt_branch,
+    profile_path,
+    profiles_directory,
     render_config,
     resolve_dest,
     version_report,
@@ -38,12 +42,14 @@ from relay_common import (
 from relay_ops import (
     check,
     clone,
+    fetch_all,
     fetch_remote,
     fetch_submodules,
     pull_remote,
     push_remote,
 )
 import relay_history
+import relay_traffic
 
 
 class VersionAction(argparse.Action):
@@ -76,10 +82,11 @@ def build_parser() -> argparse.ArgumentParser:
             f"  git-relay history          (latest {relay_history.DEFAULT_SHOW} entries)\n"
             "  git-relay history -n 100\n"
             "  git-relay history --all\n"
+            "  git-relay traffic\n"
             "\n"
             "Options per command (git-relay <command> -h for details):\n"
             "  history     -n N / --limit N   --all   --clear   --path   [count]\n"
-            "  clone       --depth N   --branch NAME   --recurse-submodules\n"
+            "  clone       --depth N   --branch NAME   --recurse-submodules   --force\n"
             "              --jobs N   --dry-run\n"
             "  submodules  --jobs N   --dry-run\n"
             "  fetch       --branch NAME   --remote NAME   --mode MODE   --dry-run\n"
@@ -96,6 +103,7 @@ def build_parser() -> argparse.ArgumentParser:
                         help="show more output")
     parser.add_argument("--version", action=VersionAction, nargs=0,
                         help="show the version, Git revision and runtime information")
+    parser.add_argument("--profile", help="use a named TOML profile from the profiles directory")
     sub = parser.add_subparsers(dest="command", required=False)
 
     # Each subparser stores its command name in ``func``; main() dispatches on
@@ -128,6 +136,13 @@ def build_parser() -> argparse.ArgumentParser:
         "--path", action="store_true",
         help="print the history file path and exit")
     p_history.set_defaults(func="history")
+    traffic = sub.add_parser("traffic", help="show payload bytes by relay host and date")
+    traffic.add_argument("--month", help="YYYY-MM, current, or previous")
+    traffic.add_argument("--from", dest="start", help="inclusive start date (YYYY-MM-DD)")
+    traffic.add_argument("--to", dest="end", help="inclusive end date (YYYY-MM-DD)")
+    sub.add_parser("profiles", help="list saved relay profiles")
+    batch = sub.add_parser("fetch-all", help="fetch every repository in git.repositories")
+    batch.add_argument("--dry-run", action="store_true", help="preview each fetch")
 
     p_clone = sub.add_parser(
         "clone", help="clone on the remote host and transfer to local")
@@ -139,6 +154,12 @@ def build_parser() -> argparse.ArgumentParser:
     p_clone.add_argument("--recurse-submodules", action="store_true",
                          help="also fetch submodules")
     p_clone.add_argument("--jobs", type=int, help="submodule concurrency")
+    p_clone.add_argument("--force", action="store_true",
+                         help="delete the existing destination directory before cloning")
+    p_clone.add_argument("--cache", action=argparse.BooleanOptionalAction, default=None,
+                         help="reuse the relay mirror for full-history clones without submodules")
+    p_clone.add_argument("--resume", action=argparse.BooleanOptionalAction, default=None,
+                         help="retain a verified archive and resume after interruption")
     p_clone.add_argument("--dry-run", action="store_true",
                          help="print the remote command without executing it")
     p_clone.set_defaults(func="clone")
@@ -161,9 +182,9 @@ def build_parser() -> argparse.ArgumentParser:
             ("push", "push a local branch through the remote host")):
         p_sync = sub.add_parser(action, help=help_text)
         p_sync.add_argument(
-            "dest", nargs="?", default=".",
-            help="existing local repository (default: current directory; a "
-                 "relative name is looked up under clone.download_dir)")
+            "dest", nargs="?",
+            help="existing local repository (default: git.repo_dir or the "
+                 "current directory; explicit relative names can use clone.download_dir)")
         p_sync.add_argument(
             "--branch", help="branch to pull/push (default: current branch)")
         p_sync.add_argument(
@@ -200,8 +221,8 @@ def show_history(args) -> int:
     if not items:
         print("[git-relay] no history yet; run a command first", flush=True)
         return 0
-    for stamp, command in items:
-        print(f"{stamp}  git-relay {command}", flush=True)
+    for item in items:
+        print(relay_history.format_entry(*item), flush=True)
     return 0
 
 
@@ -221,7 +242,7 @@ def main(argv: list[str] | None = None) -> int:
             explicit = Path(args.config).expanduser() if args.config else None
             return run_gui(explicit,
                            backend_override=args.ssh_backend,
-                           verbose=args.verbose)
+                           verbose=args.verbose, profile=args.profile)
         except Exception as exc:
             print(f"[git-relay] error: failed to start the GUI: {exc}",
                   file=sys.stderr)
@@ -229,15 +250,29 @@ def main(argv: list[str] | None = None) -> int:
 
     if args.command == "history":
         return show_history(args)
+    if args.command == "traffic":
+        try:
+            bounds = relay_traffic.period(args.month, args.start, args.end)
+            print(relay_traffic.report(bounds), flush=True)
+        except (OSError, ValueError) as exc:
+            print(f"[git-relay] error: {exc}", file=sys.stderr, flush=True)
+            return 1
+        return 0
 
-    # History is recorded for every command except history itself, and before
-    # the config is loaded so a broken config still leaves a trace.
-    if args.command:
-        relay_history.record(argv if argv is not None else sys.argv[1:])
+    with relay_history.track(argv if argv is not None else sys.argv[1:]):
+        return _run_configured_command(args)
 
+
+def _run_configured_command(args: argparse.Namespace) -> int:
     try:
         config_path = (Path(args.config).expanduser()
                        if args.config else DEFAULT_CONFIG)
+        if args.command == "profiles":
+            for path in sorted(profiles_directory(config_path).glob("*.toml")):
+                print(path.stem)
+            return 0
+        if args.profile:
+            config_path = profile_path(config_path, args.profile)
         remote, options, git = load_config(config_path)
         if args.ssh_backend:
             remote.backend = args.ssh_backend
@@ -248,19 +283,27 @@ def main(argv: list[str] | None = None) -> int:
             if args.branch:
                 options.branch = args.branch
             else:
-                # No --branch: ask interactively, and take the repository
-                # default when the answer is empty (or nobody can answer).
+                # No --branch: allow an interactive choice before using the default.
                 options.branch = prompt_branch(options.branch)
             if args.recurse_submodules:
                 options.recurse_submodules = True
             if args.jobs is not None:
                 options.jobs = args.jobs
+            if args.cache is not None:
+                options.cache = args.cache
+            if args.resume is not None:
+                options.resume = args.resume
             if options.depth < 0:
                 raise RelayError("depth cannot be negative")
             if options.jobs < 1:
                 raise RelayError("jobs must be greater than 0")
             dest = resolve_dest(args.url, args.dest, options)
-            clone(args.url, dest, remote, options, args.verbose, args.dry_run)
+            clone(args.url, dest, remote, options, args.verbose, args.dry_run,
+                  force=args.force, cache_dir=git.cache_dir)
+            return 0
+        if args.command == "fetch-all":
+            paths = [config_relative_path(repo, config_path) for repo in git.repositories]
+            fetch_all(paths, remote, options, git, verbose=args.verbose, dry_run=args.dry_run)
             return 0
         if args.command == "submodules":
             if args.jobs is not None:
@@ -277,7 +320,9 @@ def main(argv: list[str] | None = None) -> int:
             return 0
         sync = {"fetch": fetch_remote, "pull": pull_remote,
                 "push": push_remote}[args.command]
-        sync(Path(args.dest).expanduser(), remote, options, git,
+        dest = (Path(args.dest).expanduser() if args.dest is not None
+                else configured_sync_repo(git, config_path) or Path.cwd())
+        sync(dest, remote, options, git,
              branch=args.branch or "", name=args.remote or "",
              mode=args.mode or "", verbose=args.verbose,
              dry_run=args.dry_run)

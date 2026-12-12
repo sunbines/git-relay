@@ -48,9 +48,9 @@ def _clean_directory(text: str) -> str:
     trailing quote is stripped here and a lone drive letter gets its separator
     back.
     """
-    text = text.strip()
-    while len(text) > 1 and text.endswith('"'):
-        text = text[:-1]
+    # Quotes cannot be part of a Windows file name. Explorer and hand-written
+    # shortcuts may leave either or both boundary quotes in this argument.
+    text = text.strip().strip('"')
     if len(text) == 2 and text[1] == ":":
         text += "\\"
     return text
@@ -60,6 +60,7 @@ def main() -> int:
     """Start the GUI, reporting startup failures instead of crashing silently."""
     parser = argparse.ArgumentParser(add_help=False)
     parser.add_argument("-c", "--config")
+    parser.add_argument("--profile")
     # The folder to open in, passed by the Explorer entry "Open Git-relay Bash here".
     parser.add_argument("directory", nargs="?")
     # Unknown arguments are ignored so launcher-only flags cannot break startup.
@@ -69,7 +70,7 @@ def main() -> int:
         from git_relay_gui import run_gui
 
         config = Path(args.config).expanduser() if args.config else None
-        return run_gui(config, start_dir=directory)
+        return run_gui(config, start_dir=directory, profile=args.profile)
     except Exception as exc:
         _report_error(exc)
         return 1

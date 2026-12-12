@@ -1,0 +1,54 @@
+from concurrent.futures import ThreadPoolExecutor
+from contextlib import closing
+from datetime import date
+import sqlite3
+from unittest.mock import patch
+
+from support import TempCase
+
+import relay_traffic as traffic
+
+
+class TrafficTests(TempCase):
+    def test_recording_groups_normalized_addresses(self):
+        self.assertEqual(traffic.totals(), [])
+        traffic.record("[2001:0db8::1]", 5, 10)
+        traffic.record("2001:db8::1", 7, 13)
+        traffic.record("RELAY.Example", 1, 2)
+        traffic.record("relay.example", 3, 4)
+        self.assertEqual(traffic.totals(), [("2001:db8::1", 12, 23), ("relay.example", 4, 6)])
+
+    def test_monthly_budget_warns_when_threshold_is_crossed(self):
+        self.assertIsNone(traffic.record("relay", 399, 0, 500))
+        self.assertEqual(traffic.record("relay", 1, 0, 500), 400)
+        self.assertIsNone(traffic.record("relay", 0, 99, 500))
+        self.assertEqual(traffic.record("relay", 0, 1, 500), 500)
+        self.assertIsNone(traffic.record("relay", 1, 0, 500))
+        self.assertEqual(traffic.totals(traffic.period(month="current")), [("relay", 401, 100)])
+
+    def test_date_ranges_and_legacy_lifetime_data(self):
+        with closing(sqlite3.connect(traffic.traffic_path())) as db, db:
+            db.execute("CREATE TABLE traffic (host TEXT PRIMARY KEY, upstream INTEGER, returned INTEGER)")
+            db.execute("INSERT INTO traffic VALUES ('relay', 10, 20)")
+        self.assertEqual(traffic.totals(traffic.period(month="current")), [])
+        class FixedDate(date):
+            @classmethod
+            def today(cls):
+                return cls(2024, 2, 29)
+        with patch.object(traffic, "date", FixedDate):
+            traffic.record("relay", 30, 40)
+            self.assertEqual(traffic.period(month="current"), ("2024-02-01", "2024-02-29"))
+        self.assertEqual(traffic.totals(traffic.period(start="2024-02-29", end="2024-02-29")),
+                         [("relay", 30, 40)])
+        self.assertEqual(traffic.totals(), [("relay", 40, 60)])
+
+    def test_invalid_filters_are_rejected(self):
+        for params in ({"month": "2024-13"}, {"month": "current", "start": "2024-01-01"},
+                       {"start": "2024-10-01", "end": "2024-01-01"}):
+            with self.subTest(params=params), self.assertRaises(ValueError):
+                traffic.period(**params)
+
+    def test_simultaneous_updates_preserve_totals(self):
+        with ThreadPoolExecutor(max_workers=4) as pool:
+            list(pool.map(lambda _: traffic.record("relay", 2, 3), range(20)))
+        self.assertEqual(traffic.totals(), [("relay", 40, 60)])

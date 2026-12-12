@@ -4,11 +4,13 @@
 # 本文件不含真实密码，也可以用环境变量覆盖：
 # GIT_RELAY_HOST / USER / PORT / PASSWORD / KEY / SSH_BACKEND / DOWNLOAD_DIR
 # GIT_RELAY_GIT_MODE / GIT_RELAY_GIT_REMOTE / GIT_RELAY_GIT_CACHE_DIR
+# GIT_RELAY_GIT_REPO_DIR
 
 [remote]
 host = "your-server.example.com"
 user = "your-user"
 port = 22
+# traffic_budget_bytes = 0   # 此中转地址的月度内容流量提醒额度，0 表示关闭
 # password = "your-password"              # 建议改用 GIT_RELAY_PASSWORD 环境变量
 # key = "C:/Users/you/.ssh/id_ed25519"    # Linux 可写 ~/.ssh/id_ed25519
 # ssh_backend = "auto"                    # auto / openssh / paramiko
@@ -21,12 +23,17 @@ port = 22
 # jobs = 4                  # 子模块并发数
 # recurse_submodules = false
 # remote_git = "git"        # 远端 git 可执行文件路径
+# cache = false             # 完整克隆复用远端镜像
+# resume = false            # 保存归档以便断点续传
+# resume_max_bytes = 5368709120  # 远端续传归档保留上限（默认 5 GiB）
 download_dir = "/root"        # 默认下载目录：未指定 DEST 时克隆到 <download_dir>/<仓库名>
 
 [git]
 # mode = "relay"            # relay: fetch/pull/push 经中转主机访问外网；direct: 本机直接执行 git
 # remote = "origin"         # 本地 git 远程名
 # cache_dir = ""            # 中转主机上的镜像缓存目录（默认 ~/.cache/git-relay）
+# repo_dir = "D:/work/demo" # fetch/pull/push 省略目标时使用的本地仓库
+# repositories = ["D:/work/demo", "D:/work/another"] # git-relay fetch-all 的仓库列表
 
 [ui]
 # 仅 Windows 图形界面使用，也可以直接在 Options 里设置：
@@ -36,3 +43,4 @@ download_dir = "/root"        # 默认下载目录：未指定 DEST 时克隆到
 # rows = 0                   # 终端行数，0 表示自动（Window 页）
 # right_click_copy_paste = false  # 右键直接复制或粘贴（Appearance 页）
 # window_opacity = 100       # 窗口不透明度 25-100（Window 页）
+# force_clone = false        # 克隆前删除已有目标目录（Connection 页）

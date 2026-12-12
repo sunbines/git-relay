@@ -12,7 +12,7 @@
 
 1. 安装 Git for Windows。从 [Releases](https://github.com/sunbines/git-relay/releases) 获取 Windows 安装包，安装后打开 git-relay。
 2. 按 **Ctrl+O**，在 **Connection** 填写主机、用户名和密码或私钥。点 **Test connection** 检查连接，再点 **Save**。
-3. 在 git-relay 窗口运行以下命令。出现分支提示时，直接按回车使用仓库默认分支。
+3. 在 git-relay 窗口运行以下命令。分支提示会倒数 10 秒，按回车或等待倒计时结束即可使用默认分支。
 
 ```text
 git-relay clone --depth 1 https://github.com/sunbines/git-relay.git demo
@@ -43,6 +43,7 @@ git-relay clone --depth 1 https://github.com/sunbines/git-relay.git demo
 - [安装与卸载](docs/install.md)
 - [Windows 界面、命令与配置](docs/usage.md)
 - [工作原理](docs/architecture.md)
+- [中转缓存、续传与批量操作设计](docs/relay-operations-design.md)
 - [Windows 构建与打包](docs/build.md)
 - [故障排查](docs/troubleshooting.md)
 

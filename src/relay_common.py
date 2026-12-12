@@ -3,10 +3,13 @@
 from __future__ import annotations
 
 import json
+import math
 import os
 import platform
 import posixpath
+import re
 import shutil
+import stat
 import subprocess
 import sys
 import tarfile
@@ -22,6 +25,8 @@ from toml_parse import parse_toml
 VERSION = "1.5"
 MIB = 1 << 20
 DEFAULT_DOWNLOAD_DIR = "/root"
+BRANCH_PROMPT_SECONDS = 10
+BRANCH_PROMPT = "branch to clone (Enter = default branch)"
 PASSWORD_ENV = "GIT_RELAY_PASSWORD"
 
 DEFAULT_CONFIG = Path("/etc/git-relay/git-relay.toml")
@@ -68,8 +73,8 @@ def capture_build_metadata(root: Path, folder: Path) -> Path:
 
 def version_report() -> str:
     """Report the release, Git revision and runtime for CLI and GUI users."""
-    if getattr(sys, "frozen", False):
-        path = Path(__file__).with_name(BUILD_METADATA_FILE)
+    path = Path(__file__).with_name(BUILD_METADATA_FILE)
+    if path.is_file() or getattr(sys, "frozen", False):
         try:
             metadata = json.loads(path.read_text(encoding="utf-8"))
         except (OSError, ValueError):
@@ -133,27 +138,105 @@ def warn(msg: str) -> None:
     print(f"[git-relay] warning: {msg}", file=sys.stderr, flush=True)
 
 
-def prompt_branch(default: str = "") -> str:
-    """Ask which branch to clone, returning "" for the repository default.
+def _wait_for_branch_input(question, wait_for_key) -> bool:
+    """Show the countdown and stop on the first available key."""
+    deadline = time.monotonic() + BRANCH_PROMPT_SECONDS
+    width = 0
+    while True:
+        remaining = max(0, deadline - time.monotonic())
+        seconds = math.ceil(remaining)
+        line = f"{question} [{seconds}s]: "
+        width = max(width, len(line))
+        print(f"\r{line.ljust(width)}", end="", file=sys.stderr, flush=True)
+        if not seconds:
+            print(file=sys.stderr, flush=True)
+            return False
+        if wait_for_key(remaining - seconds + 1):
+            prompt = f"{question}: "
+            print(f"\r{prompt.ljust(width)}\r{prompt}", end="", file=sys.stderr, flush=True)
+            return True
 
-    Only an interactive terminal is prompted: in scripts, pipes and CI there is
-    no one to answer, and blocking on stdin would hang the clone. Those runs
-    fall back to the default branch, exactly as an empty answer would.
+
+def _read_terminal_branch(question: str) -> str:
+    """Read a line in cbreak mode with backspace and Ctrl+U editing."""
+    answer: list[str] = []
+    escape = ""
+    while True:
+        key = sys.stdin.read(1)
+        if key in ("", "\n", "\r", "\x04"):
+            print(file=sys.stderr, flush=True)
+            return "".join(answer)
+        if key == "\x1b":
+            escape = key
+            continue
+        if escape == "\x1b":
+            escape = key if key in ("[", "O") else ""
+            if escape:
+                continue
+        elif escape:
+            if "@" <= key <= "~":
+                escape = ""
+            continue
+        if key in ("\x08", "\x7f"):
+            if answer:
+                answer.pop()
+        elif key == "\x15":
+            answer.clear()
+        elif key.isprintable():
+            answer.append(key)
+            print(key, end="", file=sys.stderr, flush=True)
+            continue
+        print(f"\r{question}: {''.join(answer)}\x1b[K", end="", file=sys.stderr, flush=True)
+
+
+def prompt_branch(default: str = "") -> str:
+    """Return the chosen branch or the caller's default after idle timeout.
+
+    The deadline applies to the first key, not to Enter. Piped commands never
+    prompt. Windows leaves the first key in the console buffer for ``input``.
+    POSIX uses cbreak mode to notice a single key before the terminal has a
+    complete line. Always restore the terminal state, including on Ctrl+C.
     """
     try:
-        if not sys.stdin.isatty():
-            return default
+        interactive = sys.stdin is not None and sys.stdin.isatty()
     except (AttributeError, ValueError):
-        # stdin may be closed or replaced by a non-file object.
+        interactive = False
+    if not interactive:
         return default
     finish_progress_line()
-    suffix = f" [{default}]" if default else ""
+    question = f"{BRANCH_PROMPT} [{default}]" if default else BRANCH_PROMPT
     try:
-        answer = input(f"branch to clone{suffix} (Enter = default branch): ")
-    except (EOFError, KeyboardInterrupt):
-        # Ctrl-D / Ctrl-C must not leave a half-written prompt behind; treat
-        # them as "use the default" and let the caller carry on.
-        print(file=sys.stderr)
+        if os.name == "nt":
+            import msvcrt
+
+            def wait_for_key(timeout: float) -> bool:
+                deadline = time.monotonic() + timeout
+                while not msvcrt.kbhit():
+                    remaining = deadline - time.monotonic()
+                    if remaining <= 0:
+                        return False
+                    time.sleep(min(0.05, remaining))
+                return True
+
+            if not _wait_for_branch_input(question, wait_for_key):
+                return default
+            answer = input()
+        else:
+            import select
+            import termios
+            import tty
+
+            fd = sys.stdin.fileno()
+            original = termios.tcgetattr(fd)
+            try:
+                tty.setcbreak(fd, termios.TCSANOW)
+                if not _wait_for_branch_input(
+                        question, lambda timeout: bool(select.select([fd], [], [], timeout)[0])):
+                    return default
+                answer = _read_terminal_branch(question)
+            finally:
+                termios.tcsetattr(fd, termios.TCSANOW, original)
+    except EOFError:
         return default
     return answer.strip() or default
 
@@ -164,6 +247,12 @@ class RemoteStats:
 
     repo_bytes: int = 0
     clone_seconds: float = 0.0
+    upstream_bytes: int = 0
+    returned_bytes: int = 0
+    upstream_ns: int | None = 0
+    returned_ns: int | None = 0
+    archive_bytes: int = 0
+    archive_sha256: str = ""
 
 
 class TokenBucket:
@@ -302,6 +391,7 @@ class Remote:
     password: str = ""
     key: str = ""
     backend: str = "auto"
+    traffic_budget_bytes: int = 0
 
 
 @dataclass
@@ -314,6 +404,9 @@ class CloneOptions:
     jobs: int = 4
     remote_git: str = "git"
     download_dir: str = ""
+    cache: bool = False
+    resume: bool = False
+    resume_max_bytes: int = 5 * 1024 ** 3
 
 
 @dataclass
@@ -323,6 +416,34 @@ class GitOptions:
     mode: str = "relay"      # relay: via the remote host; direct: local git
     remote: str = "origin"   # local git remote name
     cache_dir: str = ""      # mirror cache on the remote host
+    repo_dir: str = ""       # default local work tree for fetch/pull/push
+    repositories: tuple[str, ...] = ()
+
+
+def configured_sync_repo(git: GitOptions, config_path: Path) -> Path | None:
+    """Resolve the configured repository relative to the config file."""
+    if not git.repo_dir:
+        return None
+    return config_relative_path(git.repo_dir, config_path)
+
+
+def config_relative_path(value: str, config_path: Path) -> Path:
+    path = Path(value).expanduser()
+    return path if path.is_absolute() else config_path.absolute().parent / path
+
+
+def profiles_directory(config_path: Path) -> Path:
+    parent = config_path.absolute().parent
+    return parent if parent.name == "profiles" else parent / "profiles"
+
+
+def profile_path(config_path: Path, name: str, *, must_exist: bool = True) -> Path:
+    if not re.fullmatch(r"[A-Za-z0-9][A-Za-z0-9_-]{0,63}", name):
+        raise RelayError("profile names use letters, numbers, hyphens and underscores")
+    path = profiles_directory(config_path) / (name + ".toml")
+    if must_exist and not path.is_file():
+        raise RelayError(f"relay profile does not exist: {path}")
+    return path
 
 
 def _as_int(value: object, what: str) -> int:
@@ -334,7 +455,14 @@ def _as_int(value: object, what: str) -> int:
 
 
 def load_config(path: Path) -> tuple[Remote, CloneOptions, GitOptions]:
-    """Load settings, letting GIT_RELAY_* environment variables win."""
+    """Read one selected TOML profile and apply the supported environment overrides.
+
+    A missing file yields defaults so that environment-only operation remains
+    possible. This function validates settings independent of the command but
+    leaves connection checks and work-tree validation to operations. Local
+    repository paths remain as entered so the caller can resolve relative paths
+    against this configuration file rather than the process working directory.
+    """
     data: dict = {}
     # A missing file is not an error: defaults and environment variables still
     # produce a usable configuration.
@@ -359,6 +487,7 @@ def load_config(path: Path) -> tuple[Remote, CloneOptions, GitOptions]:
         key=os.environ.get("GIT_RELAY_KEY", str(r.get("key", ""))),
         backend=os.environ.get("GIT_RELAY_SSH_BACKEND",
                                str(r.get("ssh_backend", "auto"))),
+        traffic_budget_bytes=_as_int(r.get("traffic_budget_bytes", 0), "remote.traffic_budget_bytes"),
     )
     # clone.branch is no longer a configuration option. As a global default it
     # silently added --branch to every clone, which fails outright on any
@@ -382,6 +511,10 @@ def load_config(path: Path) -> tuple[Remote, CloneOptions, GitOptions]:
         download_dir=os.environ.get(
             "GIT_RELAY_DOWNLOAD_DIR",
             str(c.get("download_dir", "") or DEFAULT_DOWNLOAD_DIR)).strip(),
+        cache=c.get("cache") is True,
+        resume=c.get("resume") is True,
+        resume_max_bytes=_as_int(c.get("resume_max_bytes", CloneOptions.resume_max_bytes),
+                                 "clone.resume_max_bytes"),
     )
     if remote.backend not in {"auto", "openssh", "paramiko"}:
         raise RelayError(
@@ -390,6 +523,12 @@ def load_config(path: Path) -> tuple[Remote, CloneOptions, GitOptions]:
         raise RelayError("depth cannot be negative")
     if options.jobs < 1:
         raise RelayError("jobs must be greater than 0")
+    if remote.traffic_budget_bytes < 0 or options.resume_max_bytes < 1:
+        raise RelayError("traffic budget must be non-negative and resume cache limit must be positive")
+    repositories = g.get("repositories", [])
+    if not isinstance(repositories, list) or any(
+            not isinstance(item, str) or not item.strip() for item in repositories):
+        raise RelayError("git.repositories must be an array of non-empty paths")
     git = GitOptions(
         mode=os.environ.get("GIT_RELAY_GIT_MODE",
                             str(g.get("mode", "relay"))).strip().lower(),
@@ -397,6 +536,9 @@ def load_config(path: Path) -> tuple[Remote, CloneOptions, GitOptions]:
                               str(g.get("remote", "origin"))).strip(),
         cache_dir=os.environ.get("GIT_RELAY_GIT_CACHE_DIR",
                                  str(g.get("cache_dir", ""))).strip(),
+        repo_dir=os.environ.get("GIT_RELAY_GIT_REPO_DIR",
+                                str(g.get("repo_dir", ""))).strip(),
+        repositories=tuple(repositories),
     )
     if git.mode not in {"relay", "direct"}:
         raise RelayError(f"git.mode must be relay/direct: {git.mode}")
@@ -430,6 +572,7 @@ def render_config(remote: Remote, options: CloneOptions,
         f"host = {_toml_string(host)}",
         f"user = {_toml_string(user)}",
         f"port = {remote.port}",
+        f"traffic_budget_bytes = {remote.traffic_budget_bytes}",
     ]
     if remote.key:
         lines.append(f"key = {_toml_string(remote.key)}")
@@ -444,11 +587,16 @@ def render_config(remote: Remote, options: CloneOptions,
         f"jobs = {options.jobs}",
         f"remote_git = {_toml_string(options.remote_git)}",
         f"download_dir = {_toml_string(options.download_dir)}",
+        f"cache = {str(options.cache).lower()}",
+        f"resume = {str(options.resume).lower()}",
+        f"resume_max_bytes = {options.resume_max_bytes}",
         "",
         "[git]",
         f"mode = {_toml_string(git.mode)}",
         f"remote = {_toml_string(git.remote)}",
         f"cache_dir = {_toml_string(git.cache_dir)}",
+        f"repo_dir = {_toml_string(git.repo_dir)}",
+        "repositories = [" + ", ".join(_toml_string(repo) for repo in git.repositories) + "]",
         "",
     ]
     return "\n".join(lines)
@@ -509,7 +657,12 @@ def resolve_local_repo(dest: Path, options: CloneOptions) -> Path:
 
 
 def validate_member(member: tarfile.TarInfo) -> None:
-    """Reject archive members that could escape the destination directory."""
+    """Check an archive path before it reaches the local filesystem.
+
+    Validate both POSIX and Windows path spellings. A symbolic link target is
+    interpreted relative to the directory containing the link, while a tar hard
+    link target is interpreted relative to the archive root.
+    """
     # Windows-built archives may use backslashes; normalize before splitting.
     name = member.name.replace("\\", "/")
     path = PurePosixPath(name)
@@ -577,9 +730,51 @@ def local_checkout(repo: Path, options: CloneOptions) -> None:
                  (result.stderr or result.stdout).strip()[-1000:])
 
 
-def prepare_stage(dest: Path) -> Path:
-    """Reject bad destinations and create a staging directory beside it."""
-    if dest.exists():
+def _remove_clone_destination(dest: Path, working_dir: Path | None) -> None:
+    """Remove an explicitly selected directory before a force clone."""
+    try:
+        info = dest.lstat()
+    except FileNotFoundError:
+        return
+    except OSError as exc:
+        raise RelayError(f"cannot inspect clone destination {dest}: {exc}") from exc
+
+    if (not stat.S_ISDIR(info.st_mode)
+            or getattr(info, "st_file_attributes", 0) & stat.FILE_ATTRIBUTE_REPARSE_POINT):
+        raise RelayError(f"force clone requires a directory, not a file or link: {dest}")
+
+    def retry_readonly(operation, path, error) -> None:
+        if (os.name != "nt" or operation not in (os.unlink, os.rmdir)
+                or not isinstance(error[1], PermissionError)):
+            raise error[1]
+        file_info = os.lstat(path)
+        if file_info.st_file_attributes & stat.FILE_ATTRIBUTE_REPARSE_POINT:
+            raise error[1]
+        os.chmod(path, file_info.st_mode | stat.S_IWRITE)
+        operation(path)
+
+    try:
+        target = dest.resolve(strict=True)
+        protected = (Path.cwd(), Path.home(), working_dir or Path.cwd())
+        if target == target.parent or any(path.resolve().is_relative_to(target) for path in protected):
+            raise RelayError(f"cannot remove the current directory, home directory or their parents: {dest}")
+        log(f"removing existing clone destination: {target}")
+        shutil.rmtree(target, onerror=retry_readonly)
+    except OSError as exc:
+        raise RelayError(f"cannot remove clone destination {dest}: {exc}") from exc
+
+
+def prepare_stage(dest: Path, *, force: bool = False, working_dir: Path | None = None) -> Path:
+    """Reserve a staging directory next to the final destination.
+
+    Staging beside the destination keeps the final rename on the same file
+    system. Existing nonempty directories require an explicit force request.
+    A caller that receives a stage owns its cleanup if transfer or checkout
+    fails before the final rename.
+    """
+    if force:
+        _remove_clone_destination(dest, working_dir)
+    elif dest.exists():
         if dest.is_dir() and (dest / ".git").exists():
             raise RelayError(
                 f"destination already contains a Git repository: {dest}; "

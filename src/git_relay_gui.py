@@ -11,6 +11,7 @@ from __future__ import annotations
 
 import codecs
 import locale
+import math
 import os
 import queue
 import re
@@ -26,24 +27,32 @@ from pathlib import Path
 import tkinter as tk
 
 from relay_common import (
+    BRANCH_PROMPT,
+    BRANCH_PROMPT_SECONDS,
     VERSION,
     version_report,
     CloneOptions,
     GitOptions,
     RelayError,
     Remote,
+    config_relative_path,
+    configured_sync_repo,
     finish_progress_line,
     load_config,
+    profile_path,
+    profiles_directory,
     resolve_dest,
 )
 from relay_ops import (
     clone,
+    fetch_all,
     fetch_remote,
     fetch_submodules,
     pull_remote,
     push_remote,
 )
 import relay_history
+import relay_traffic
 from git_relay_gui_common import (
     BG,
     BLUE,
@@ -123,7 +132,11 @@ _CLONE_VALUE_FLAGS = {
 
 _CLONE_SWITCHES = {
     "--recurse-submodules": "submodules", "--recursive": "submodules",
+    "--force": "force", "--dry-run": "dry_run",
 }
+
+_CLONE_OVERRIDES = {"--cache": ("cache", True), "--no-cache": ("cache", False),
+                    "--resume": ("resume", True), "--no-resume": ("resume", False)}
 
 
 _CLONE_IGNORED = {
@@ -133,10 +146,10 @@ _CLONE_IGNORED = {
 
 
 _GIT_RELAY_USAGE = (
-    "Usage: git-relay [-c CONFIG] [--ssh-backend auto|openssh|paramiko] "
+    "Usage: git-relay [-c CONFIG] [--profile NAME] [--ssh-backend auto|openssh|paramiko] "
     "[--verbose] <subcommand>\n"
     "  clone <url> [dest] [--depth N] [--branch B] "
-    "[--recurse-submodules] [--jobs N] [--dry-run]\n"
+    "[--recurse-submodules] [--jobs N] [--cache] [--resume] [--force] [--dry-run]\n"
     "  submodules [dest] [--jobs N] [--dry-run]\n"
     "  fetch | pull | push [dest] [--branch B] [--remote NAME] "
     "[--mode relay|direct] [--dry-run]\n"
@@ -144,6 +157,9 @@ _GIT_RELAY_USAGE = (
     "  config                    print the effective configuration\n"
     "  history [N] [-n N] [--all] [--clear] [--path]\n"
     f"    Shows up to {relay_history.DEFAULT_SHOW} entries by default, newest first.\n"
+    "  fetch-all [--dry-run]      fetch all configured repositories\n"
+    "  traffic [--month YYYY-MM] [--from YYYY-MM-DD] [--to YYYY-MM-DD]\n"
+    "  profiles                  list saved relay profiles\n"
     "  --version | --help\n"
     "Example: git-relay clone --depth 1 https://github.com/ceph/ceph.git ceph\n"
     "    git-relay pull ceph --branch main\n")
@@ -195,7 +211,8 @@ def _parse_clone_args(argv: list[str]) -> dict | None:
     line back to native git.
     """
     parsed: dict = {"url": "", "dest": "", "depth": None, "branch": None,
-                    "jobs": None, "submodules": False, "direct": False}
+                    "jobs": None, "submodules": False, "direct": False,
+                    "force": False, "dry_run": False}
     positional: list[str] = []
     index = 0
     paths_only = False
@@ -235,8 +252,11 @@ def _parse_clone_args(argv: list[str]) -> dict | None:
                     raise ValueError("jobs must be greater than 0")
             else:
                 parsed["branch"] = value
-        elif name in _CLONE_SWITCHES:
+        elif arg in _CLONE_SWITCHES:
             parsed[_CLONE_SWITCHES[name]] = True
+        elif arg in _CLONE_OVERRIDES:
+            flag, value = _CLONE_OVERRIDES[arg]
+            parsed[flag] = value
         elif name == "--direct":
             parsed["direct"] = True
         elif name in _CLONE_IGNORED:
@@ -439,10 +459,12 @@ class RelayGUI(OptionsMixin, DialogMixin):
         backend_override: str | None = None,
         verbose: bool = False,
         start_dir: Path | None = None,
+        base_config_path: Path | None = None,
     ) -> None:
         """Load config (tolerating failures), then build the whole widget tree."""
         self.root = root
         self.config_path = config_path
+        self.base_config_path = base_config_path or config_path
         self.verbose = verbose
         self.running = False
         self._pending_success = ""
@@ -489,6 +511,7 @@ class RelayGUI(OptionsMixin, DialogMixin):
         self.window_rows = ui_settings["rows"]
         self.config_window_rows = self.window_rows
         self.right_click_copy_paste = ui_settings["right_click_copy_paste"]
+        self.force_clone = ui_settings["force_clone"]
         self.config_window_opacity = ui_settings["window_opacity"]
         try:
             self.remote, self.options, self.git = load_config(config_path)
@@ -581,6 +604,10 @@ class RelayGUI(OptionsMixin, DialogMixin):
         self.branch_var = tk.StringVar()
         self.recurse_var = tk.BooleanVar(value=False)
         self.mode_var = tk.StringVar(value="relay")
+        self.clone_cache_var = tk.BooleanVar(value=self.options.cache)
+        self.clone_resume_var = tk.BooleanVar(value=self.options.resume)
+        self.traffic_budget_var = tk.StringVar(value=str(self.remote.traffic_budget_bytes))
+        self.repo_dir_var = tk.StringVar()
         # The one clone setting still editable in the dialog: where a clone
         # without an explicit dest lands (clone.download_dir).
         self.dir_var = tk.StringVar()
@@ -593,6 +620,7 @@ class RelayGUI(OptionsMixin, DialogMixin):
         self.window_cols_var = tk.StringVar(value=str(self.window_cols))
         self.window_rows_var = tk.StringVar(value=str(self.window_rows))
         self.right_click_copy_paste_var = tk.BooleanVar(value=self.right_click_copy_paste)
+        self.force_clone_var = tk.BooleanVar(value=self.force_clone)
         self.status_var = tk.StringVar(value="ready")
         self.cmd_var = tk.StringVar()
         self.history: list[str] = []
@@ -601,6 +629,9 @@ class RelayGUI(OptionsMixin, DialogMixin):
         # hint instead of the usual "[user@host MINGW64 dir]$" and the next
         # typed line goes to this callback rather than to the shell.
         self.pending_prompt = None
+        self.pending_history = None
+        self.prompt_timer: str | None = None
+        self.prompt_deadline = 0.0
         self.prompt_hint = ""
         self._prompt_busy = False
         # Command names Tab can complete to; built on first use because it
@@ -877,7 +908,8 @@ class RelayGUI(OptionsMixin, DialogMixin):
         "wc", "which",
     )
     # Subcommands of the terminal's own entry point (see _git_relay).
-    _RELAY_COMMANDS = ("check", "clone", "config", "fetch", "gui", "history",
+    _RELAY_COMMANDS = ("check", "clone", "config", "fetch", "fetch-all", "gui", "history",
+                       "profiles", "traffic",
                        "pull", "push", "submodules")
 
     def _completion_names(self) -> list[str]:
@@ -1054,30 +1086,48 @@ class RelayGUI(OptionsMixin, DialogMixin):
         return "break"
 
     def _ask(self, question: str, callback) -> None:
-        """Show a question at the input cursor and pass the answer to callback.
-
-        The command line prints such questions with input(); a windowed build
-        has no terminal on stdin, so the same question is asked at the prompt
-        and the answer is read from the entry.
-        """
+        """Show the question and start the countdown for an empty answer."""
         self.pending_prompt = callback
+        self.pending_history = relay_history.take_run()
         self.prompt_hint = question.rstrip() + " "
         self.prompt_var.set(question.rstrip())
         self._set_prompt_busy(False)
         self.cmd_var.set("")
         self.cmd_entry.focus_set()
+        self.prompt_deadline = time.monotonic() + BRANCH_PROMPT_SECONDS
+        self._update_prompt_countdown()
+
+    def _update_prompt_countdown(self) -> None:
+        self.prompt_timer = None
+        remaining = self.prompt_deadline - time.monotonic()
+        if remaining <= 0:
+            self._answer_prompt("")
+            return
+        seconds = math.ceil(remaining)
+        self.prompt_var.set(f"{self.prompt_hint.rstrip(': ')} [{seconds}s]:")
+        delay = max(1, math.ceil((remaining - seconds + 1) * 1000))
+        self.prompt_timer = self.root.after(delay, self._update_prompt_countdown)
+
+    def _cancel_prompt_countdown(self) -> None:
+        if self.prompt_timer is not None:
+            self.root.after_cancel(self.prompt_timer)
+            self.prompt_timer = None
 
     def _answer_prompt(self, answer: str) -> None:
         """Echo the typed answer and hand it to the question waiting for it."""
         callback = self.pending_prompt
+        history = self.pending_history
         hint = self.prompt_hint
+        self._cancel_prompt_countdown()
         self.pending_prompt = None
+        self.pending_history = None
         self.prompt_hint = ""
         self._append(f"{hint}{answer}\n")
         self.cmd_var.set("")
         self._refresh_prompt()
-        if callback is not None:
-            callback(answer)
+        with relay_history.resume(history):
+            if callback is not None:
+                callback(answer)
 
     def _dispatch(self, parts: list[str], line: str = "") -> None:
         """Route a parsed command to a built-in handler or pass it to the shell."""
@@ -1105,9 +1155,14 @@ class RelayGUI(OptionsMixin, DialogMixin):
                 return
             if len(args) > 1:
                 self.dest_var.set(args[1])
-            self._start_clone()
+            with relay_history.track(parts):
+                self._start_clone()
         elif cmd in ("fetch", "pull", "push"):
-            self._start_sync(cmd)
+            if args:
+                with relay_history.track(parts):
+                    self._relay_sync(cmd, args)
+            else:
+                self._start_sync(cmd)
         elif cmd == "cd":
             if args and (len(args) > 1
                          or any(ch in line for ch in "&|;<>")):
@@ -1451,7 +1506,7 @@ class RelayGUI(OptionsMixin, DialogMixin):
             "key": self.key_var, "backend": self.backend_var,
             "url": self.url_var, "dest": self.dest_var,
             "depth": self.depth_var, "branch": self.branch_var,
-            "mode": self.mode_var,
+            "mode": self.mode_var, "repo-dir": self.repo_dir_var,
             "dir": self.dir_var, "download-dir": self.dir_var,
             "download_dir": self.dir_var,
         }
@@ -1496,6 +1551,7 @@ class RelayGUI(OptionsMixin, DialogMixin):
             f"branch    = {self.branch_var.get() or '(default)'}",
             f"recurse   = {self.recurse_var.get()}",
             f"mode      = {self.mode_var.get()}",
+            f"repo-dir  = {self.repo_dir_var.get() or '(unset)'}",
             f"dir       = {self.dir_var.get() or '(current directory)'}",
             f"config    = {self.config_path}",
         ]
@@ -1520,7 +1576,7 @@ class RelayGUI(OptionsMixin, DialogMixin):
             "  shell <command>          run a command in the shell\n"
             "  git-relay <subcommand>   relay commands, same arguments as the command line\n"
             "     clone <url> [dest] [--depth N] [--branch B] "
-            "[--recurse-submodules] [--jobs N] [--dry-run]\n"
+            "[--recurse-submodules] [--jobs N] [--force] [--dry-run]\n"
             "     submodules [dest] | fetch | pull | push [dest] "
             "[--branch B] [--remote NAME] [--mode relay|direct]\n"
             "     check | config | --version\n"
@@ -1668,6 +1724,10 @@ class RelayGUI(OptionsMixin, DialogMixin):
         elif self.pending_prompt is not None:
             # ^C at a question answers nothing: drop it, like Ctrl+C on input().
             self._append(f"{self.prompt_hint}{self.cmd_var.get()}^C\n")
+            self._cancel_prompt_countdown()
+            if self.pending_history is not None:
+                self.pending_history.save()
+                self.pending_history = None
             self.pending_prompt = None
             self.prompt_hint = ""
             self.cmd_var.set("")
@@ -1696,6 +1756,9 @@ class RelayGUI(OptionsMixin, DialogMixin):
     # ---------- Log output and prompt ----------
     def _reveal_prompt(self, *_args) -> None:
         """Bring the active input line back into view when typing resumes."""
+        if self.prompt_timer is not None and self.cmd_var.get():
+            self._cancel_prompt_countdown()
+            self.prompt_var.set(self.prompt_hint.rstrip())
         self.log_text.see("end")
 
     def _size_prompt_line(self, event=None) -> None:
@@ -1797,6 +1860,7 @@ class RelayGUI(OptionsMixin, DialogMixin):
     def _git_relay(self, args: list[str], line: str = "") -> None:
         """Dispatch a `git-relay ...` line the way the CLI would."""
         config_override = ""
+        profile = ""
         backend = ""
         rest: list[str] = []
         index = 0
@@ -1810,6 +1874,14 @@ class RelayGUI(OptionsMixin, DialogMixin):
                 config_override = args[index]
             elif arg.startswith("--config="):
                 config_override = arg.split("=", 1)[1]
+            elif arg == "--profile":
+                index += 1
+                if index >= len(args):
+                    self._error("--profile needs a name")
+                    return
+                profile = args[index]
+            elif arg.startswith("--profile="):
+                profile = arg.split("=", 1)[1]
             elif arg == "--ssh-backend":
                 index += 1
                 if index >= len(args):
@@ -1830,6 +1902,13 @@ class RelayGUI(OptionsMixin, DialogMixin):
                 rest.append(arg)
             index += 1
 
+        if profile:
+            base = Path(_msys_to_windows(config_override)).expanduser() if config_override else self.config_path
+            try:
+                config_override = str(profile_path(base, profile))
+            except RelayError as exc:
+                self._error(str(exc))
+                return
         if config_override and not self._load_config_from(config_override):
             return
         if backend:
@@ -1845,9 +1924,13 @@ class RelayGUI(OptionsMixin, DialogMixin):
             return
         sub = rest[0].lower()
         tail = rest[1:]
-        if sub != "history":
-            # Mirrors the CLI, which records every command except history.
-            relay_history.record(args)
+        if sub in ("history", "traffic", "profiles"):
+            self._dispatch_git_relay(sub, tail)
+        else:
+            with relay_history.track(args):
+                self._dispatch_git_relay(sub, tail)
+
+    def _dispatch_git_relay(self, sub: str, tail: list[str]) -> None:
         if sub == "clone":
             self._relay_clone(tail)
         elif sub == "check":
@@ -1856,6 +1939,24 @@ class RelayGUI(OptionsMixin, DialogMixin):
             self._print_config()
         elif sub == "history":
             self._show_history(tail)
+        elif sub == "traffic":
+            try:
+                positional, flags, unknown = _split_flags(tail, {"--month", "--from", "--to"}, set())
+                if positional or unknown:
+                    raise ValueError("traffic takes --month or --from/--to filters")
+                bounds = relay_traffic.period(flags.get("--month", ""), flags.get("--from", ""),
+                                              flags.get("--to", ""))
+                self._append(relay_traffic.report(bounds) + "\n")
+            except (OSError, ValueError) as exc:
+                self._error(str(exc))
+        elif sub == "profiles":
+            entries = sorted(profiles_directory(self.config_path).glob("*.toml"))
+            self._append("\n".join(entry.stem for entry in entries) + "\n")
+        elif sub == "fetch-all":
+            if tail not in ([], ["--dry-run"]):
+                self._error("usage: git-relay fetch-all [--dry-run]")
+                return
+            self._start_fetch_all(bool(tail))
         elif sub == "submodules":
             self._relay_submodules(tail)
         elif sub in ("fetch", "pull", "push"):
@@ -1868,8 +1969,6 @@ class RelayGUI(OptionsMixin, DialogMixin):
 
     def _relay_clone(self, argv: list[str]) -> None:
         """Run `git-relay clone` through the relay host, refusing what it cannot do."""
-        dry_run = "--dry-run" in argv
-        argv = [arg for arg in argv if arg != "--dry-run"]
         try:
             parsed = _parse_clone_args(argv)
         except ValueError as exc:
@@ -1879,7 +1978,7 @@ class RelayGUI(OptionsMixin, DialogMixin):
             self._append(
                 "[git-relay] error: git-relay clone does not accept these arguments; allowed: <url> [dest] "
                 "--depth N --branch B --recurse-submodules --jobs N "
-                "--dry-run\n"
+                "--cache --resume --force --dry-run\n"
                 "       for a plain direct clone use !git clone ...\n")
             return
         if parsed["direct"]:
@@ -1900,6 +1999,8 @@ class RelayGUI(OptionsMixin, DialogMixin):
         try:
             remote = self._remote_from_fields()
             options = self._options_from_fields()
+            options.cache = parsed.get("cache", options.cache)
+            options.resume = parsed.get("resume", options.resume)
             if parsed["depth"] is not None:
                 options.depth = parsed["depth"]
             if parsed["branch"]:
@@ -1921,18 +2022,21 @@ class RelayGUI(OptionsMixin, DialogMixin):
         except RelayError as exc:
             self._error(f"invalid settings: {exc}")
             return
-        if not options.branch:
-            # The command line asks which branch to clone when nobody said;
-            # Enter keeps the repository default. Same question, same default.
-            self._ask(
-                "branch to clone (Enter = default branch):",
-                lambda answer: self._begin_clone(
-                    url, dest, remote, options, dry_run, answer))
-            return
-        self._begin_clone(url, dest, remote, options, dry_run)
+        self._choose_clone_branch(url, dest, remote, options, parsed["dry_run"],
+                                  parsed["force"] or self.force_clone)
+
+    def _choose_clone_branch(self, url: str, dest: Path, remote, options,
+                             dry_run: bool, force: bool) -> None:
+        def begin(answer: str = "") -> None:
+            self._begin_clone(url, dest, remote, options, dry_run, force, answer)
+
+        if options.branch:
+            begin()
+        else:
+            self._ask(f"{BRANCH_PROMPT}:", begin)
 
     def _begin_clone(self, url: str, dest: Path, remote, options,
-                     dry_run: bool, branch: str = "") -> None:
+                     dry_run: bool, force: bool, branch: str) -> None:
         """Start the relay clone once the branch question (if any) is answered."""
         if branch:
             options.branch = branch
@@ -1942,10 +2046,12 @@ class RelayGUI(OptionsMixin, DialogMixin):
         self._append(
             f"{LOG_PREFIX}{remote.user}@{remote.host} clones {url} "
             f"{depth}-> streaming back to {dest}\n")
+        working_dir = self.cwd
+        cache_dir = self.git.cache_dir
         self._start_relay(
             f"clone {url}",
             lambda: clone(url, dest, remote, options, self.verbose,
-                          dry_run=dry_run),
+                          dry_run=dry_run, force=force, working_dir=working_dir, cache_dir=cache_dir),
             f"clone done: {dest}")
 
     def _relay_submodules(self, argv: list[str]) -> None:
@@ -1999,15 +2105,15 @@ class RelayGUI(OptionsMixin, DialogMixin):
         if mode and mode not in ("relay", "direct"):
             self._append("[git-relay] error: --mode must be relay or direct\n")
             return
-        dest = self._dest_from_arg(positional[0] if positional else "")
-        if dest is None:
-            return
         try:
             remote = self._remote_from_fields()
             options = self._options_from_fields()
             git = self._git_from_fields()
         except RelayError as exc:
             self._error(f"invalid settings: {exc}")
+            return
+        dest = self._sync_dest(positional[0] if positional else "", git)
+        if dest is None:
             return
         branch = str(flags.get("--branch", "")) or self.branch_var.get().strip()
         name = str(flags.get("--remote", ""))
@@ -2022,6 +2128,13 @@ class RelayGUI(OptionsMixin, DialogMixin):
                          name=name, mode=mode, verbose=self.verbose,
                          dry_run=dry_run),
             f"{names[kind]} done: {dest}")
+
+    def _sync_dest(self, text: str, git: GitOptions) -> Path | None:
+        """Prefer the explicit destination, then the configured sync repository."""
+        if text:
+            return self._dest_from_arg(text)
+        configured = configured_sync_repo(git, self.config_path)
+        return self._dest_from_arg(str(configured) if configured else "")
 
     def _dest_from_arg(self, text: str) -> Path | None:
         """Resolve a dest argument, falling back to dest_var then the cwd."""
@@ -2079,8 +2192,7 @@ class RelayGUI(OptionsMixin, DialogMixin):
         if not items:
             self._append("[git-relay] no history yet, run a command first\n")
             return
-        for stamp, command in items:
-            self._append(f"{stamp}  git-relay {command}\n")
+        self._append("\n".join(relay_history.format_entry(*item) for item in items) + "\n")
 
     def _start_clone(self) -> None:
         """Validate fields, resolve the destination, then clone in the background."""
@@ -2097,31 +2209,44 @@ class RelayGUI(OptionsMixin, DialogMixin):
         except RelayError as exc:
             self._error(f"invalid settings: {exc}")
             return
-        self.dest_var.set(str(dest))
-
-        def action() -> None:
-            """Perform the clone; progress is reported through the log queue."""
-            clone(url, dest, remote, options, self.verbose, dry_run=False)
-
-        self._start_task("Clone", action, f"clone done: {dest}")
+        if not dest.is_absolute():
+            dest = self.cwd / dest
+        self._choose_clone_branch(url, dest, remote, options, False, self.force_clone)
 
     def _start_sync(self, kind: str) -> None:
         """Run fetch, pull or push as a background task."""
+        with relay_history.track([kind]):
+            self._start_configured_sync(kind)
+
+    def _start_fetch_all(self, dry_run: bool = False) -> bool:
+        if self.running or self.shell_running:
+            self._refuse_busy()
+            return False
         try:
             remote = self._remote_from_fields()
             options = self._options_from_fields()
             git = self._git_from_fields()
-            dest_text = self.dest_var.get().strip()
-            # dest follows `cd` into a repo or a finished clone; with no form
-            # field any more, fall back to the current directory.
-            dest = (Path(dest_text).expanduser() if dest_text else self.cwd)
-            dest = Path(os.path.abspath(dest))
-            if not (dest / ".git").exists():
-                raise RelayError(
-                    f"{dest} is not a Git repository (cd into the repository first, "
-                    "or pass it: git-relay fetch <dest>)")
+            paths = [config_relative_path(repo, self.config_path) for repo in git.repositories]
+            if not paths:
+                raise RelayError("no batch repositories configured in git.repositories")
+        except RelayError as exc:
+            self._error(str(exc))
+            return False
+        self._start_relay("fetch-all", lambda: fetch_all(paths, remote, options, git,
+                                                        verbose=self.verbose, dry_run=dry_run),
+                          "batch fetch done")
+        return True
+
+    def _start_configured_sync(self, kind: str) -> None:
+        try:
+            remote = self._remote_from_fields()
+            options = self._options_from_fields()
+            git = self._git_from_fields()
         except RelayError as exc:
             self._error(f"invalid settings: {exc}")
+            return
+        dest = self._sync_dest("", git)
+        if dest is None:
             return
         branch = self.branch_var.get().strip()
         func = {"fetch": fetch_remote, "pull": pull_remote,
@@ -2160,6 +2285,7 @@ class RelayGUI(OptionsMixin, DialogMixin):
         self._append(f"\n=== {name} ===\n")
         self.log_queue = queue.Queue()
         writer = QueueWriter(self.log_queue)
+        history = relay_history.take_run()
 
         def worker() -> None:
             """Run the task with stdout/stderr redirected, then signal the Tk loop."""
@@ -2167,7 +2293,8 @@ class RelayGUI(OptionsMixin, DialogMixin):
             sys.stdout = writer
             sys.stderr = writer
             try:
-                action()
+                with relay_history.resume(history):
+                    action()
                 self.log_queue.put(("done", None))
             except RelayError as exc:
                 self.log_queue.put(("error", str(exc)))
@@ -2206,13 +2333,15 @@ class RelayGUI(OptionsMixin, DialogMixin):
         self._refresh_prompt()
         self._append(f"\n=== {name} ===\n")
         writer = StatusWriter(self.shell_queue)
+        history = relay_history.take_run()
 
         def worker() -> None:
             stdout, stderr = sys.stdout, sys.stderr
             sys.stdout = sys.stderr = writer
             code = 0
             try:
-                action()
+                with relay_history.resume(history):
+                    action()
             except RelayError as exc:
                 finish_progress_line()
                 writer.write(f"{LOG_PREFIX}error: {exc}\n")
@@ -2308,6 +2437,10 @@ class RelayGUI(OptionsMixin, DialogMixin):
             self.status_var.set("task still running; close again to force exit")
             self._append("\n[git-relay] warning: a task is still running; closing again will exit.\n")
             return
+        self._cancel_prompt_countdown()
+        if self.pending_history is not None:
+            self.pending_history.save()
+            self.pending_history = None
         self.root.destroy()
 
 
@@ -2333,11 +2466,16 @@ def run_gui(
     backend_override: str | None = None,
     verbose: bool = False,
     start_dir: Path | None = None,
+    profile: str | None = None,
 ) -> int:
     """Enable DPI awareness, build the root window, and run the Tk main loop."""
     enable_dpi_awareness()
+    config_path = config_path or default_config_path()
+    base_config_path = config_path
+    if profile:
+        config_path = profile_path(config_path, profile)
     root = tk.Tk()
-    RelayGUI(root, config_path or default_config_path(), backend_override,
-             verbose, start_dir)
+    RelayGUI(root, config_path, backend_override,
+             verbose, start_dir, base_config_path)
     root.mainloop()
     return 0

@@ -1,0 +1,289 @@
+.TH GIT-RELAY 1 "" "git-relay" "User Commands"
+.SH NAME
+git-relay \- clone and synchronize Git repositories through an SSH relay
+.SH SYNOPSIS
+.B git-relay
+.RI [ global-options ]
+.I command
+.RI [ arguments ]
+.SH DESCRIPTION
+The relay host accesses the upstream Git server. For a clone it sends an
+archive back over SSH. The client validates and extracts it, then checks out
+the repository locally. For existing repositories, relay-mode synchronization
+uses Git bundles and a remote mirror. Only pull and push change a branch.
+.SH GLOBAL OPTIONS
+Put these options before the command.
+.TP
+.BR \-c ", " \-\-config " " \fIFILE\fR
+Read TOML settings from FILE. The Linux default is
+.IR /etc/git-relay/git-relay.toml .
+The Windows GUI normally uses the configuration in
+.IR %APPDATA%\egit-relay .
+.TP
+.BI \-\-profile " NAME"
+Read the independent file
+.I profiles/NAME.toml
+beside the base configuration. Names can contain letters, digits, hyphens,
+and underscores and must begin with a letter or digit.
+.TP
+.BI \-\-ssh-backend " auto|openssh|paramiko"
+Override the configured SSH implementation for this invocation.
+Auto uses Paramiko for password authentication when installed, otherwise it
+uses OpenSSH. SSH key settings apply to either backend.
+.TP
+.B \-\-verbose
+Include extra SSH and transfer diagnostics.
+.TP
+.B \-\-version
+Show the version, available Git revision, build time, and runtime details.
+.TP
+.BR \-h ", " \-\-help
+Show help. Use
+.B git-relay COMMAND \-\-help
+for command-specific syntax.
+.SH CLONE
+.B git-relay clone
+.RI [ options ]
+.I URL
+.RI [ DEST ]
+.PP
+Clone URL on the relay and create a local working tree. If DEST is omitted,
+the client derives the repository name from URL and places it below
+.BR clone.download_dir .
+An explicit relative DEST uses the current directory. The GUI uses its
+session directory when there is no configured download directory.
+.TP
+.BI \-\-depth " N"
+Limit the upstream history to N commits. Use 0 for full history. An omitted
+option uses
+.BR clone.depth .
+.TP
+.BI \-\-branch " NAME"
+Clone the specified branch or tag. Without an explicit choice, an
+interactive prompt waits up to ten seconds for the first input and accepts an
+empty answer. Non-interactive invocations immediately use the configured
+default or the upstream default. Set
+.B GIT_RELAY_BRANCH
+to supply an invocation-wide default.
+.TP
+.B \-\-recurse-submodules
+Initialize submodules on the relay and include them in the returned
+repository. A shallow clone also requests shallow submodules.
+.TP
+.BI \-\-jobs " N"
+Set submodule fetch concurrency. N must be positive. The default is 4 or
+the value of
+.BR clone.jobs .
+.TP
+.B \-\-force
+Delete the existing destination directory and its contents before starting
+the clone. This operation can remove uncommitted work. The current and home
+directories, their ancestors, files, and links cannot be removed this way.
+Use
+.B \-\-dry-run
+to preview the operation.
+.TP
+.BR \-\-cache ", " \-\-no-cache
+Enable or disable reuse of the relay's bare mirror for full-history clones
+without recursive submodules. The relay refreshes the mirror from upstream
+before cloning from it. The default follows
+.BR clone.cache ,
+which is disabled unless enabled in configuration.
+.TP
+.BR \-\-resume ", " \-\-no-resume
+Enable or disable resumable archive transfer. Rerun the same clone command
+after a disconnect to resume from the stored byte offset. The client checks
+archive size and SHA-256 before extraction. The default follows
+.BR clone.resume .
+.TP
+.B \-\-dry-run
+Show the remote script and local destination without connecting or deleting
+the destination.
+.SH SUBMODULES
+.B git-relay submodules
+.RI [ DEST ]
+.RB [ \-\-jobs
+.IR N ]
+.RB [ \-\-dry-run ]
+.PP
+Initialize submodules for the existing clone at DEST. The relay must be able
+to obtain the clone's current commit from upstream. DEST defaults to the
+current directory. A missing relative path is also tried under
+.BR clone.download_dir .
+.B \-\-jobs
+sets parallel submodule fetches and
+.B \-\-dry-run
+prints the action without connecting.
+.SH FETCH, PULL, AND PUSH
+.B git-relay
+.BR fetch | pull | push
+.RI [ DEST ]
+.RI [ options ]
+.PP
+Fetch updates remote-tracking references and tags. Pull fetches and
+fast-forwards the checked-out branch, and fails on divergence. Push sends
+the selected local branch upstream. An omitted DEST uses
+.B git.repo_dir
+when configured, otherwise it uses the current directory.
+.TP
+.BI \-\-branch " NAME"
+For pull, select the upstream branch to merge into the checked-out branch.
+For push, select the local branch to send. With no argument, pull uses the
+configured upstream or the current branch name and push uses the current
+branch. Fetch accepts the option and fetches the configured remote refs.
+.TP
+.BI \-\-remote " NAME"
+Select the local remote name. The default is
+.BR git.remote ,
+normally
+.BR origin .
+For a direct pull with no explicit branch, Git uses the branch's configured
+upstream.
+.TP
+.BI \-\-mode " relay|direct"
+Override
+.B git.mode
+for this operation. Relay mode moves Git bundles between the client and the
+relay. Direct mode uses the local Git client to connect to the upstream.
+.TP
+.B \-\-dry-run
+Show commands without performing network synchronization. The local work
+tree is still inspected and a push may build a temporary local bundle.
+.SH OTHER COMMANDS
+.TP
+.BR fetch-all " [\-\-dry-run]"
+Fetch each configured path in
+.BR git.repositories .
+Relative paths are based on the selected configuration's directory.
+Work trees are deduplicated. An individual failure does not stop the
+remaining fetches. Use
+.B \-\-dry-run
+to preview them.
+.TP
+.B check
+Check local dependencies, SSH authentication, and tools on the relay.
+.TP
+.B config
+Print the effective operational settings as TOML with the password omitted.
+When updating the current configuration from this output, write it to a
+separate file before replacing the original.
+.TP
+.B profiles
+List the available named TOML profiles next to the base configuration.
+.TP
+.B gui
+Open the terminal-style interface. Requires Tk and a graphical session.
+.TP
+.BR history " [COUNT] [\-n N] [\-\-all] [\-\-path] [\-\-clear]"
+Show completed commands, newest first. The default limit is 20.
+.B COUNT
+or
+.BR \-n ", " \-\-limit
+selects a limit. COUNT takes precedence if both are specified.
+.B \-\-all
+or a limit of 0 displays all saved entries.
+.B \-\-path
+prints the file path instead of listing commands.
+.B \-\-clear
+deletes the stored history. Measured transfers include downloaded and returned
+byte counts and mean transfer rates.
+.TP
+.BR traffic " [\-\-month MONTH | [\-\-from DAY] [\-\-to DAY]]"
+Show downloaded Git pack bytes and returned archive or bundle bytes by relay
+address. With no filter, display all-time totals.
+.B \-\-month
+accepts YYYY-MM,
+.BR current ,
+or
+.BR previous .
+.B \-\-from
+and
+.B \-\-to
+select inclusive local-calendar dates in YYYY-MM-DD form. Monthly figures
+include only data recorded after daily accounting became available.
+.SH CONFIGURATION
+Command options override applicable configuration values. Environment
+overrides take precedence over the corresponding file entries.
+.TP
+.B [remote]
+.B host, user, port, key, ssh_backend
+select the relay and SSH credentials. The port defaults to 22.
+.B traffic_budget_bytes
+is a local monthly reminder threshold for the sum of downloaded and returned
+payload bytes, with alerts at 80 and 100 percent. Use 0 to disable it.
+.TP
+.B [clone]
+.B depth, jobs, recurse_submodules, remote_git, download_dir, cache, resume
+set clone defaults.
+.B resume_max_bytes
+caps retained remote resume archives and defaults to 5 GiB. An interrupted
+archive expires after approximately 48 hours. Cache and resume require
+.B flock
+on the relay, and resume also uses
+.BR sha256sum .
+.TP
+.B [git]
+.B mode
+defaults to relay.
+.B remote
+defaults to origin.
+.B cache_dir
+sets the relay-side mirror and archive directory.
+.B repo_dir
+sets the default local work tree for synchronization.
+.B repositories
+is a TOML array of paths for batch fetch. Configured relative repository
+paths are interpreted relative to the selected configuration file.
+.SH ENVIRONMENT
+.TP
+.BR GIT_RELAY_HOST ", " GIT_RELAY_USER ", " GIT_RELAY_PORT ", " GIT_RELAY_KEY
+Override the SSH host, username, port, or private key.
+.TP
+.BR GIT_RELAY_PASSWORD ", " GIT_RELAY_SSH_BACKEND
+Supply the SSH password or override the SSH implementation.
+.TP
+.BR GIT_RELAY_DEPTH ", " GIT_RELAY_BRANCH ", " GIT_RELAY_JOBS
+Override the default clone depth, branch, or submodule concurrency.
+.TP
+.BR GIT_RELAY_REMOTE_GIT ", " GIT_RELAY_DOWNLOAD_DIR
+Override the executable used for remote clone operations or the local download directory.
+.TP
+.BR GIT_RELAY_GIT_MODE ", " GIT_RELAY_GIT_REMOTE ", " GIT_RELAY_GIT_CACHE_DIR ", " GIT_RELAY_GIT_REPO_DIR
+Override the corresponding keys in the [git] section.
+.TP
+.BR GIT_RELAY_HISTORY ", " GIT_RELAY_TRAFFIC
+Override the local history file and traffic database paths.
+.SH FILES
+.TP
+.I /etc/git-relay/git-relay.toml
+Default Linux configuration file.
+.TP
+.I ~/.local/state/git-relay/history
+Command history under the default Linux state directory.
+.TP
+.I ~/.local/state/git-relay/traffic.sqlite3
+Relay traffic accounting database. XDG_STATE_HOME overrides the default
+state directory on Linux.
+.SH EXAMPLES
+.nf
+git-relay check
+git-relay clone \-\-branch main \-\-depth 1 https://example.org/team/app.git app
+git-relay clone \-\-cache \-\-resume https://example.org/team/app.git app
+git-relay clone \-\-force \-\-dry-run https://example.org/team/app.git app
+git-relay submodules app \-\-jobs 8
+git-relay pull app \-\-branch main \-\-remote origin
+git-relay push app \-\-mode direct \-\-branch release
+git-relay \-\-profile office fetch-all \-\-dry-run
+git-relay history \-n 100
+git-relay traffic \-\-from 2026-12-01 \-\-to 2026-12-15
+.fi
+.SH EXIT STATUS
+0 indicates successful execution, 1 indicates an operational error,
+2 indicates invalid arguments, and 130 indicates interruption by Ctrl+C.
+The check command reports connectivity and dependency checks in its output.
+.SH SEE ALSO
+.BR git (1),
+.BR git-clone (1),
+.BR git-fetch (1),
+.BR git-bundle (1),
+.BR ssh (1)

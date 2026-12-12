@@ -6,6 +6,7 @@ import importlib.util
 import os
 import re
 import shutil
+import sqlite3
 import subprocess
 import tempfile
 import threading
@@ -13,6 +14,9 @@ import time
 import warnings
 from pathlib import Path
 from typing import BinaryIO, Callable
+
+import relay_history
+import relay_traffic
 
 from relay_common import (
     MIB,
@@ -34,27 +38,33 @@ def read_chunk(stream: BinaryIO, size: int) -> bytes:
 
 
 def stream_download(stream: BinaryIO, path: Path,
-                    progress: ProgressReporter) -> None:
+                    progress: ProgressReporter, stats: RemoteStats, *, append: bool = False) -> None:
     """Copy a remote stream into path in 1 MiB chunks while reporting throughput."""
     total = 0
-    started = time.monotonic()
+    started = None
     # The source is a pipe of unknown length, so read until EOF instead of seeking.
-    with open(path, "wb") as fh:
-        while True:
-            chunk = read_chunk(stream, MIB)
-            if not chunk:
-                break
-            fh.write(chunk)
-            total += len(chunk)
-            elapsed = time.monotonic() - started
-            # Report the running average; instantaneous rates are too noisy to read.
-            speed = total / elapsed if elapsed > 0 else 0.0
-            progress.update(f"transfer {total / MIB:.1f} MiB "
-                            f"({speed / MIB:.2f} MiB/s)")
-    elapsed = time.monotonic() - started
-    progress.end()
+    try:
+        with open(path, "ab" if append else "wb") as fh:
+            while True:
+                chunk = read_chunk(stream, MIB)
+                if not chunk:
+                    break
+                if started is None:
+                    started = time.monotonic_ns()
+                total += len(chunk)
+                stats.returned_bytes += len(chunk)
+                fh.write(chunk)
+                elapsed = max(1, time.monotonic_ns() - started) / 1_000_000_000
+                speed = total / elapsed
+                progress.update(f"transfer {total / MIB:.1f} MiB "
+                                f"({speed / MIB:.2f} MiB/s)")
+    finally:
+        if started is not None:
+            stats.returned_ns = max(1, time.monotonic_ns() - started)
+        progress.end()
     if total:
-        speed = total / elapsed if elapsed > 0 else 0.0
+        elapsed = stats.returned_ns / 1_000_000_000
+        speed = total / elapsed
         log(f"transfer complete: {total / MIB:.1f} MiB in {elapsed:.1f}s "
             f"({speed / MIB:.2f} MiB/s)")
 
@@ -131,12 +141,42 @@ class Runner:
         """Run a remote command and return (exit code, stdout, stderr)."""
         raise NotImplementedError
 
-    def download(self, command: str, path: Path) -> int:
+    def download(self, command: str, path: Path, *, append: bool = False) -> int:
         """Stream the command's stdout into path and return its exit code."""
-        raise NotImplementedError
+        return self._run_transfer(lambda cmd, dest: self._download(cmd, dest, append=append),
+                                  command, path)
 
     def upload(self, command: str, path: Path) -> int:
         """Stream path into the command's stdin and return its exit code."""
+        return self._run_transfer(self._upload, command, path)
+
+    def _run_transfer(self, transfer: Callable[[str, Path], int], command: str, path: Path) -> int:
+        """Count one SSH attempt, including already streamed data on failure.
+
+        Both backends drain telemetry from stderr before this wrapper records
+        the attempt. An independent counter reset keeps retries from counting
+        previous bytes twice. Local accounting errors do not change the SSH
+        operation's result.
+        """
+        self.stats = RemoteStats()
+        try:
+            return transfer(command, path)
+        finally:
+            relay_history.add_transfer(self.stats.upstream_bytes, self.stats.returned_bytes,
+                                       self.stats.upstream_ns, self.stats.returned_ns)
+            try:
+                budget = self.remote.traffic_budget_bytes
+                crossed = relay_traffic.record(self.remote.host, self.stats.upstream_bytes,
+                                               self.stats.returned_bytes, budget)
+                if crossed is not None:
+                    warn(f"{self.remote.host} used {crossed:,} B of its {budget:,} B monthly relay budget")
+            except (OSError, OverflowError, sqlite3.Error) as exc:
+                warn(f"could not save relay traffic totals: {exc}")
+
+    def _download(self, command: str, path: Path, *, append: bool = False) -> int:
+        raise NotImplementedError
+
+    def _upload(self, command: str, path: Path) -> int:
         raise NotImplementedError
 
 
@@ -213,10 +253,8 @@ class OpenSSHRunner(Runner):
             stdin=subprocess.DEVNULL, env=self.env, **no_window_kwargs())
         return proc.returncode, proc.stdout, proc.stderr
 
-    def download(self, command: str, path: Path) -> int:
+    def _download(self, command: str, path: Path, *, append: bool = False) -> int:
         """Stream ssh stdout into path while a thread forwards stderr."""
-        # Reset stats per transfer so numbers from an earlier run are not reused.
-        self.stats = RemoteStats()
         proc = subprocess.Popen(
             self._command(command), stdout=subprocess.PIPE,
             stderr=subprocess.PIPE, stdin=subprocess.DEVNULL, env=self.env,
@@ -230,20 +268,21 @@ class OpenSSHRunner(Runner):
             target=pump_stderr, args=(reader, forwarder), daemon=True)
         thread.start()
         try:
-            stream_download(proc.stdout, path, self.progress)
+            stream_download(proc.stdout, path, self.progress, self.stats, append=append)
+            return proc.wait()
         finally:
             proc.stdout.close()
-        rc = proc.wait()
-        thread.join(timeout=5)
-        forwarder.flush()
-        # Close stderr only after the pump finished, or the reader may fault.
-        if not thread.is_alive():
-            proc.stderr.close()
-        return rc
+            if proc.poll() is None:
+                proc.terminate()
+                proc.wait()
+            thread.join(timeout=5)
+            forwarder.flush()
+            # Close stderr only after the pump finished, or the reader may fault.
+            if not thread.is_alive():
+                proc.stderr.close()
 
-    def upload(self, command: str, path: Path) -> int:
+    def _upload(self, command: str, path: Path) -> int:
         """Stream path into ssh stdin while threads forward stderr and drain stdout."""
-        self.stats = RemoteStats()
         proc = subprocess.Popen(
             self._command(command), stdin=subprocess.PIPE,
             stdout=subprocess.PIPE, stderr=subprocess.PIPE, env=self.env,
@@ -260,21 +299,25 @@ class OpenSSHRunner(Runner):
             target=drain_stream, args=(proc.stdout,), daemon=True)
         drain.start()
         try:
-            stream_upload(proc.stdin, path, self.progress)
-        finally:
             try:
-                proc.stdin.close()
-            except OSError:
-                pass
-        rc = proc.wait()
-        thread.join(timeout=5)
-        drain.join(timeout=5)
-        forwarder.flush()
-        if not thread.is_alive():
-            proc.stderr.close()
-        if not drain.is_alive():
-            proc.stdout.close()
-        return rc
+                stream_upload(proc.stdin, path, self.progress)
+            finally:
+                try:
+                    proc.stdin.close()
+                except OSError:
+                    pass
+            return proc.wait()
+        finally:
+            if proc.poll() is None:
+                proc.terminate()
+                proc.wait()
+            thread.join(timeout=5)
+            drain.join(timeout=5)
+            forwarder.flush()
+            if not thread.is_alive():
+                proc.stderr.close()
+            if not drain.is_alive():
+                proc.stdout.close()
 
 
 class ParamikoRunner(Runner):
@@ -334,9 +377,8 @@ class ParamikoRunner(Runner):
         finally:
             client.close()
 
-    def download(self, command: str, path: Path) -> int:
+    def _download(self, command: str, path: Path, *, append: bool = False) -> int:
         """Stream channel stdout into path while a thread forwards stderr."""
-        self.stats = RemoteStats()
         client = self._connect()
         try:
             stdin, stdout, stderr = client.exec_command(command, timeout=None)
@@ -349,7 +391,7 @@ class ParamikoRunner(Runner):
             thread.start()
             try:
                 stream_download(ChannelReader(stdout.channel), path,
-                                self.progress)
+                                self.progress, self.stats, append=append)
                 # The exit status is only meaningful once all output is consumed.
                 rc = stdout.channel.recv_exit_status()
             finally:
@@ -361,9 +403,8 @@ class ParamikoRunner(Runner):
         finally:
             client.close()
 
-    def upload(self, command: str, path: Path) -> int:
+    def _upload(self, command: str, path: Path) -> int:
         """Stream path into channel stdin while stderr and stdout are drained."""
-        self.stats = RemoteStats()
         client = self._connect()
         try:
             stdin, stdout, stderr = client.exec_command(command, timeout=None)
@@ -459,6 +500,9 @@ class StderrForwarder:
             if index:
                 self._feed_visible(self._raw[:index])
             self._raw = self._raw[index + len(self.MARKER):]
+            if self._visible:
+                self._feed_visible(self.MARKER)
+                continue
             self._in_marker = True
 
     def flush(self) -> None:
@@ -510,6 +554,7 @@ class StderrForwarder:
 
     def _parse(self, line: str) -> None:
         """Record key=value metadata tokens from a marker line into stats."""
+        upstream = upstream_ns = 0
         for token in line.split():
             key, sep, value = token.partition("=")
             if not sep:
@@ -520,8 +565,21 @@ class StderrForwarder:
                     self.stats.repo_bytes = int(value)
                 elif key == "elapsed_s":
                     self.stats.clone_seconds = float(value)
+                elif key == "upstream_bytes":
+                    upstream = max(0, int(value))
+                elif key == "upstream_ns":
+                    upstream_ns = max(0, int(value))
+                elif key == "archive_bytes":
+                    self.stats.archive_bytes = int(value)
+                elif key == "archive_sha256" and re.fullmatch(r"[a-f0-9]{64}", value):
+                    self.stats.archive_sha256 = value
             except ValueError:
                 continue
+        if upstream:
+            self.stats.upstream_bytes += upstream
+            if self.stats.upstream_ns is not None:
+                self.stats.upstream_ns = (self.stats.upstream_ns + upstream_ns
+                                          if upstream_ns else None)
 
 
 def pump_stderr(read: Callable[[int], bytes],

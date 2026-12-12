@@ -1,3 +1,4 @@
 include README.md
 include conf/*.example
 recursive-include docs *.md
+include man/git-relay.1

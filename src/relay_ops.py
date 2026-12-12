@@ -31,6 +31,7 @@ from relay_common import (
     warn,
 )
 from relay_ssh import Runner, make_runner, resolve_backend, validate_remote
+from relay_resume import resumable_archive
 
 SSH_DISCONNECT_EXIT = 255
 TRANSFER_ATTEMPTS = 2
@@ -38,6 +39,40 @@ CONNECTION_ERRNOS = {
     errno.ECONNABORTED, errno.ECONNRESET, errno.EPIPE, errno.ETIMEDOUT,
     errno.ENETDOWN, errno.ENETRESET, errno.ENETUNREACH, errno.EHOSTUNREACH,
 }
+
+# Git writes the incoming pack verbatim to the trace FIFO. Count it without
+# retaining a second copy of the repository. Keep the FIFO open until Git exits
+# so the reader also finishes when a fetch downloads no objects.
+UPSTREAM_METER = r'''relay_download() (
+    if ! meter=$(mktemp -d /tmp/git-relay-meter.XXXXXX); then
+        "$@"
+        exit $?
+    fi
+    trap 'rm -rf "$meter"' EXIT
+    if ! mkfifo "$meter/pack"; then
+        "$@"
+        exit $?
+    fi
+    exec 9<>"$meter/pack"
+    exec 8<"$meter/pack"
+    wc -c <&8 8<&- 9>&- > "$meter/bytes" &
+    counter=$!
+    exec 8<&-
+    status=0
+    started=$(date +%s%N 2>/dev/null || :)
+    GIT_TRACE_PACKFILE="$meter/pack" "$@" 9>&- || status=$?
+    ended=$(date +%s%N 2>/dev/null || :)
+    case "$started:$ended" in
+        *[!0-9:]*|:*|*:) elapsed=0 ;;
+        *) elapsed=$((ended - started)) ;;
+    esac
+    exec 9>&-
+    if wait "$counter"; then
+        read -r bytes < "$meter/bytes"
+        printf '\n@@git-relay@@ upstream_bytes=%s upstream_ns=%s\n' "$bytes" "$elapsed" >&2
+    fi
+    exit "$status"
+)'''
 
 
 def ssh_connection_lost(rc: int) -> bool:
@@ -49,7 +84,13 @@ def ssh_connection_lost(rc: int) -> bool:
 
 def transfer_with_retry(runner: Runner, command: str, path: Path,
                         label: str) -> int:
-    """Retry once when the SSH transport drops mid-transfer."""
+    """Retry a stream from the beginning after an SSH transport failure.
+
+    Each attempt truncates the destination file. Only connection failures
+    re-enter the remote command. Ordinary remote exit codes must reach the
+    caller because a clone failure and an empty fetch bundle have different
+    meanings. Resumable clones use a separate archive protocol and offset.
+    """
     for attempt in range(1, TRANSFER_ATTEMPTS + 1):
         last = attempt == TRANSFER_ATTEMPTS
         try:
@@ -71,8 +112,14 @@ def transfer_with_retry(runner: Runner, command: str, path: Path,
     raise AssertionError("unreachable")
 
 
-def remote_clone_command(url: str, options: CloneOptions) -> str:
-    """Build the remote script that clones the URL and streams a tarball."""
+def remote_clone_command(url: str, options: CloneOptions, cache_dir: str = "") -> str:
+    """Build a shell script with archive bytes on stdout and diagnostics on stderr.
+
+    The mirror lock covers refreshing refs and copying the repository into an
+    independent staging tree. The staged origin is restored to the upstream
+    URL before packaging. Shallow or recursive clones go directly upstream to
+    preserve their depth and submodule URL semantics.
+    """
     args = [options.remote_git, "clone"]
     if options.jobs > 0:
         args += ["-c", f"submodule.fetchJobs={options.jobs}"]
@@ -89,18 +136,56 @@ def remote_clone_command(url: str, options: CloneOptions) -> str:
         args += ["--recurse-submodules"]
         if options.depth > 0:
             args += ["--shallow-submodules"]
-    args += ["--", url, '"$tmp/repo"']
-    # Only the "$tmp/repo" placeholder stays unquoted: it must reach the shell
-    # as a live variable, while every user-supplied value is shell-quoted.
-    clone = " ".join(shlex.quote(a) if a != '"$tmp/repo"' else a for a in args)
+    cached = options.cache and not options.depth and not options.recurse_submodules
+    if cached:
+        args.append("--no-hardlinks")
+    source = '"$source"' if cached else shlex.quote(url)
+    clone = f'{shlex.join(args)} -- {source} "$tmp/repo"'
     lines = [
         "set -eu",
+        UPSTREAM_METER,
         'tmp=$(mktemp -d /tmp/git-relay.XXXXXX)',
         "trap 'rm -rf \"$tmp\"' EXIT",
         "export GIT_TERMINAL_PROMPT=0",
         "export LC_ALL=C",
         'start=$(date +%s)',
-        f"{clone} >&2",
+    ]
+    if cached:
+        git = shlex.quote(options.remote_git)
+        root = shlex.quote(cache_dir) if cache_dir else '"${GIT_RELAY_CACHE_DIR:-$HOME/.cache/git-relay}"'
+        lines += [
+            "umask 077",
+            f"cache={root}/clone-mirrors",
+            'mkdir -p "$cache"',
+            f"url={shlex.quote(url)}",
+            f"key=$(printf '%s\\n' \"$url\" {git} | {git} hash-object --stdin)",
+            'source="$cache/$key.git"',
+            'exec 7>"$cache/$key.lock"',
+            'flock 7',
+            'if [ -d "$source" ]; then',
+            f'  relay_download {git} -C "$source" remote update --prune >&2',
+            f'  info=$({git} ls-remote --symref -- "$url" HEAD)',
+            '  head=$(printf \'%s\\n\' "$info" | awk \'$1 == "ref:" && $3 == "HEAD" {print $2}\')',
+            '  if [ -n "$head" ]; then',
+            f'    {git} -C "$source" symbolic-ref HEAD "$head"',
+            '  elif [ -n "$info" ]; then',
+            f'    relay_download {git} -C "$source" fetch --no-tags origin HEAD >&2',
+            f'    {git} -C "$source" update-ref --no-deref HEAD FETCH_HEAD',
+            '  fi',
+            'else',
+            '  seed=$(mktemp -d "$cache/.mirror.XXXXXX")',
+            "  trap 'rm -rf \"$seed\" \"$tmp\"' EXIT",
+            f'  relay_download {git} clone --mirror -- "$url" "$seed" >&2',
+            '  mv "$seed" "$source"',
+            "  trap 'rm -rf \"$tmp\"' EXIT",
+            'fi',
+            f'{clone} >&2',
+            f'{git} -C "$tmp/repo" remote set-url origin "$url"',
+            'exec 7>&-',
+        ]
+    else:
+        lines.append(f"relay_download {clone} >&2")
+    lines += [
         'end=$(date +%s)',
         'repo_bytes=$(du -sb "$tmp/repo" 2>/dev/null | cut -f1 || true)',
         '[ -n "$repo_bytes" ] || '
@@ -128,18 +213,19 @@ def remote_submodule_command(url: str, commit: str,
     # script; exit code 4 signals that the commit is missing on the remote.
     lines = [
         "set -eu",
+        UPSTREAM_METER,
         'tmp=$(mktemp -d /tmp/git-relay.XXXXXX)',
         "trap 'rm -rf \"$tmp\"' EXIT",
         "export GIT_TERMINAL_PROMPT=0",
         "export LC_ALL=C",
-        f"{clone} >&2",
+        f"relay_download {clone} >&2",
         f'if ! {git} -C "$tmp/repo" cat-file -e '
         f'{shlex.quote(commit + "^{commit}")} 2>/dev/null; then',
         f'  echo "git-relay: local commit {commit} is not on the remote" >&2',
         "  exit 4",
         "fi",
         f'{git} -C "$tmp/repo" checkout -q --detach {commit_arg} >&2',
-        f'{git} -C "$tmp/repo" -c submodule.fetchJobs={options.jobs} '
+        f'relay_download {git} -C "$tmp/repo" -c submodule.fetchJobs={options.jobs} '
         'submodule update --init --recursive >&2',
         f'{git} -C "$tmp/repo" submodule foreach --quiet '
         '\'echo "$displaypath"\' > "$tmp/paths"',
@@ -156,6 +242,7 @@ def mirror_prelude(url: str, git: GitOptions) -> list[str]:
     """Emit shell lines that prepare a shared bare mirror cache for the URL."""
     lines = [
         "set -eu",
+        UPSTREAM_METER,
         "export GIT_TERMINAL_PROMPT=0",
         "export LC_ALL=C",
     ]
@@ -170,7 +257,7 @@ def mirror_prelude(url: str, git: GitOptions) -> list[str]:
         "key=$(printf '%s' \"$url\" | git hash-object --stdin)",
         'dir="$cache/$key.git"',
         'if [ ! -d "$dir" ]; then',
-        '  git clone --bare -- "$url" "$dir" >&2',
+        '  relay_download git clone --bare -- "$url" "$dir" >&2',
         "fi",
     ]
     return lines
@@ -181,7 +268,7 @@ def remote_fetch_command(url: str, git: GitOptions,
     """Build the remote script that returns an incremental bundle."""
     lines = mirror_prelude(url, git)
     lines += [
-        'git -C "$dir" fetch --prune origin '
+        'relay_download git -C "$dir" fetch --prune origin '
         "'+refs/heads/*:refs/heads/*' '+refs/tags/*:refs/tags/*' >&2",
         'args=""',
     ]
@@ -233,27 +320,46 @@ def remote_push_command(url: str, git: GitOptions, branch: str) -> str:
 
 
 def clone(url: str, dest: Path, remote: Remote, options: CloneOptions,
-          verbose: bool, dry_run: bool) -> None:
-    """Clone a repository via the relay host, which streams an archive."""
+          verbose: bool, dry_run: bool, *, force: bool = False,
+          working_dir: Path | None = None, cache_dir: str = "") -> None:
+    """Transfer, validate and check out a repository before publishing it locally.
+
+    Dry runs stop before creating a runner or mutating the destination. The
+    archive layout depends on whether submodules were included. Both layouts
+    extract into a sibling staging directory, and a successful checkout is
+    the last step before the final rename.
+    """
     if shutil.which("git") is None:
         raise RelayError("local git not found; please install Git")
-    command = remote_clone_command(url, options)
+    command = remote_clone_command(url, options, cache_dir)
     if dry_run:
         # Dry run only renders the remote script; nothing is contacted.
         print("Remote command:")
         print(command)
         print(f"Local destination: {dest.resolve()}")
+        if force:
+            print("An existing destination directory would be removed before cloning.")
+        if options.resume:
+            print("The remote archive would be retained for resumable transfer.")
         return
     validate_remote(remote)
     runner = make_runner(remote, verbose)
     try:
-        stage = prepare_stage(dest)
+        stage = prepare_stage(dest, force=force, working_dir=working_dir)
         try:
+            if options.cache and (options.depth or options.recurse_submodules):
+                log("using a fresh upstream clone for shallow clones and submodules")
+            log(f"cloning {url} via {remote.user}@{remote.host}:{remote.port}")
             with tempfile.TemporaryDirectory(prefix="git-relay-") as tmp:
                 archive = Path(tmp) / "repo.tar.gz"
-                log(f"cloning {url} via "
-                    f"{remote.user}@{remote.host}:{remote.port}")
-                rc = transfer_with_retry(runner, command, archive, "cloning")
+                if options.resume:
+                    with resumable_archive(runner, command, dest, cache_dir,
+                                           options.resume_max_bytes) as retained:
+                        log("extracting repository")
+                        extract_archive(retained, stage)
+                    rc = 0
+                else:
+                    rc = transfer_with_retry(runner, command, archive, "cloning")
                 if rc != 0:
                     if ssh_connection_lost(rc):
                         raise RelayError(
@@ -265,8 +371,9 @@ def clone(url: str, dest: Path, remote: Remote, options: CloneOptions,
                         f"remote clone failed (exit {rc}); check the URL, "
                         f"network, and remote git")
                 log_remote_stats(runner.stats)
-                log("extracting repository")
-                extract_archive(archive, stage)
+                if not options.resume:
+                    log("extracting repository")
+                    extract_archive(archive, stage)
             if options.recurse_submodules:
                 repo = stage / "repo"
                 if not repo.is_dir():
@@ -502,6 +609,28 @@ def fetch_remote(dest: Path, remote: Remote, options: CloneOptions,
         return
     relay_fetch(repo, remote, git, name, verbose, dry_run)
     log(f"fetched {name} in {repo}")
+
+
+def fetch_all(paths: list[Path], remote: Remote, options: CloneOptions,
+              git: GitOptions, *, verbose: bool, dry_run: bool) -> None:
+    """Fetch each work tree once and continue when one repository fails."""
+    if not paths:
+        raise RelayError("no batch repositories configured in git.repositories")
+    seen: set[Path] = set()
+    failures = 0
+    for path in paths:
+        try:
+            repo = resolve_local_repo(path, options)
+            if repo in seen:
+                continue
+            seen.add(repo)
+            log(f"fetching repository: {repo}")
+            fetch_remote(repo, remote, options, git, verbose=verbose, dry_run=dry_run)
+        except (RelayError, OSError) as exc:
+            failures += 1
+            warn(f"{path}: {exc}")
+    if failures:
+        raise RelayError(f"batch fetch failed for {failures} repository path(s)")
 
 
 def upstream_ref(repo: Path, name: str, branch: str) -> str:

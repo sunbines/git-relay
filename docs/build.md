@@ -1,6 +1,36 @@
 # 构建与打包
 
-## 依赖
+## Linux 安装包
+
+在仓库根目录运行 `python3 -m unittest discover -s test -v` 可执行单元测试。RPM 构建也会执行这套测试。
+
+### openEuler、Fedora 和其他 RPM 系发行版
+
+需要 Python 3.9+、`rpm-build` 和 `gzip`。在 Linux 上运行：
+
+```bash
+sh script/build-rpm.sh
+sudo dnf install ./dist/git-relay-1.5-1.noarch.rpm
+man git-relay
+```
+
+脚本在 `dist/` 生成 `noarch` 安装包和源码 RPM。也可以传入输出目录。安装包包含 CLI、英文手册和默认配置，RPM 升级保留已修改的配置。[RPM spec 参考](https://rpm.org/docs/latest/manual/spec.html)
+
+### Ubuntu 和 Debian
+
+需要 Python 3.9+、`dpkg-deb` 和 `gzip`。在 Ubuntu 或 Debian 上运行：
+
+```bash
+sh script/build-deb.sh
+sudo apt install ./dist/git-relay_1.5-1_all.deb
+man git-relay
+```
+
+脚本生成 `all` 架构的 DEB 安装包。包管理器负责依赖，目标机需要可用的软件源或已有相关依赖。已修改的 `/etc/git-relay/git-relay.toml` 由包管理器保留。[dpkg-deb 参考](https://manpages.debian.org/trixie/dpkg/dpkg-deb.1.en.html)
+
+源码安装脚本也会安装手册。还可以在仓库中直接运行 `man -l man/git-relay.1`。
+
+## Windows 构建依赖
 
 构建 Windows exe 需要：
 

@@ -5,7 +5,7 @@ usage() {
     cat <<'EOF'
 Usage: ./setup-git-relay.sh [--prefix DIR] [--force] [--uninstall [--build]]
 
-Install the git-relay command into PATH and copy the configuration template to
+Install the git-relay command and its manual page, and copy the configuration template to
 /etc/git-relay/git-relay.toml (an existing file is left unchanged). Root
 installs to /usr/local/bin by default; other users install to ~/.local/bin.
 The configuration file is not removed on uninstall.
@@ -67,6 +67,7 @@ fi
 here=$(CDPATH= cd -- "$(dirname -- "$0")" && pwd)
 root=$here
 source=$root/script/git-relay
+man_source=$root/man/git-relay.1
 
 if [ -z "$prefix" ]; then
     if [ "$(id -u)" -eq 0 ] && [ -d /usr/local/bin ] && [ -w /usr/local/bin ]; then
@@ -79,6 +80,8 @@ fi
 mkdir -p "$prefix/bin"
 bin_dir=$(CDPATH= cd -- "$prefix/bin" && pwd)
 target=$bin_dir/git-relay
+man_dir=$prefix/share/man/man1
+man_target=$man_dir/git-relay.1
 
 is_our_link() {
     [ -L "$target" ] && [ "$(readlink "$target")" = "$source" ]
@@ -94,6 +97,10 @@ if [ "$uninstall" -eq 1 ]; then
         fi
         rm -f "$target"
         echo "[setup] removed $target"
+    fi
+    if [ -L "$man_target" ] && [ "$(readlink "$man_target")" = "$man_source" ]; then
+        rm -f "$man_target"
+        echo "[setup] removed $man_target"
     fi
     if [ "$build" -eq 1 ]; then
         rm -rf "$root/.build-venv" "$root/build" "$root/dist"
@@ -111,6 +118,10 @@ fi
     echo "[setup] missing $source" >&2
     exit 1
 }
+[ -f "$man_source" ] || {
+    echo "[setup] missing $man_source" >&2
+    exit 1
+}
 command -v python3 >/dev/null 2>&1 || {
     echo "[setup] python3 not found" >&2
     exit 1
@@ -124,8 +135,21 @@ if { [ -e "$target" ] || [ -L "$target" ]; } && ! is_our_link; then
     fi
 fi
 
+mkdir -p "$man_dir"
+if [ -d "$man_target" ] && [ ! -L "$man_target" ]; then
+    echo "[setup] $man_target is a directory" >&2
+    exit 1
+fi
+if { [ -e "$man_target" ] || [ -L "$man_target" ]; } &&
+   { [ ! -L "$man_target" ] || [ "$(readlink "$man_target")" != "$man_source" ]; } &&
+   [ "$force" -ne 1 ]; then
+    echo "[setup] $man_target already exists; use --force to overwrite" >&2
+    exit 1
+fi
+
 rm -f "$target"
 ln -s "$source" "$target"
+ln -sfn "$man_source" "$man_target"
 echo "[setup] installed: $target -> $source"
 
 config_dir=/etc/git-relay
