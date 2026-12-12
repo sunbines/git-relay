@@ -24,7 +24,7 @@ from pathlib import Path, PurePosixPath
 
 from toml_parse import parse_toml
 
-VERSION = "1.5"
+VERSION = "1.6"
 MIB = 1 << 20
 DEFAULT_DOWNLOAD_DIR = "/root"
 DEFAULT_REMOTE_USER = "root"
