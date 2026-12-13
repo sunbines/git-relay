@@ -646,7 +646,7 @@ class RelayGUI(OptionsMixin, DialogMixin):
         self.root.columnconfigure(0, weight=1)
         self.root.rowconfigure(0, weight=1)
 
-        outer = tk.Frame(self.root, bg=BG, padx=12, pady=6)
+        outer = tk.Frame(self.root, bg=BG, padx=6, pady=6)
         outer.grid(row=0, column=0, sticky="nsew")
         outer.columnconfigure(0, weight=1)
         outer.rowconfigure(0, weight=1)
@@ -662,7 +662,7 @@ class RelayGUI(OptionsMixin, DialogMixin):
             insertbackground=GREEN, selectbackground="#264F78",
             selectforeground="#FFFFFF",
             relief="flat", bd=0, highlightthickness=0,
-            padx=8, pady=2, spacing1=1, spacing3=1)
+            padx=0, pady=2, spacing1=1, spacing3=1)
         self.log_text.grid(row=0, column=0, sticky="nsew")
         scrollbar = tk.Scrollbar(
             log_wrap, orient="vertical", command=self.log_text.yview,
@@ -699,7 +699,8 @@ class RelayGUI(OptionsMixin, DialogMixin):
         self.cmd_bar = cmd_bar
         self.prompt_label = tk.Label(
             cmd_bar, textvariable=self.prompt_var, bg=BG,
-            fg=self.prompt_color, font=self.mono_small, padx=0, pady=0)
+            fg=self.prompt_color, font=self.mono_small,
+            bd=0, highlightthickness=0, padx=0, pady=0)
         self.prompt_label.grid(row=0, column=0, sticky="w")
         self.cmd_entry = tk.Entry(
             cmd_bar, textvariable=self.cmd_var,
@@ -730,7 +731,7 @@ class RelayGUI(OptionsMixin, DialogMixin):
         status.grid(row=1, column=0, sticky="ew", pady=(2, 0))
         self.status_label = tk.Label(
             status, textvariable=self.status_var, bg=BG, fg=FG,
-            font=self.mono_small)
+            font=self.mono_small, bd=0, highlightthickness=0, padx=0)
         self.status_label.pack(side="left")
         self.status_hint_label = tk.Label(
             status, text="Ctrl+O: Options  ·  Title bar right-click: Menu",

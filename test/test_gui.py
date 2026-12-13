@@ -188,6 +188,24 @@ class GuiHelpersTests(TempCase):
         self.assertEqual(gui.log_text.index(gui.cmd_bar), "2.0")
 
     @unittest.skipUnless(os.name == "nt", "Requires a native Windows desktop")
+    def test_terminal_output_prompt_and_status_share_left_edge(self):
+        try:
+            root = tk.Tk()
+        except tk.TclError as exc:
+            self.skipTest(str(exc))
+        self.addCleanup(_destroy_root, root)
+        gui = gui_module.RelayGUI(root, self.root / "missing.toml", start_dir=self.root)
+        gui._clear_log()
+        gui._append("Terminal output\n")
+        root.update()
+
+        output_x = gui.log_text.winfo_rootx() + gui.log_text.bbox("1.0")[0]
+        for label in (gui.prompt_label, gui.status_label):
+            inset = sum(label.winfo_pixels(label.cget(option))
+                        for option in ("padx", "borderwidth", "highlightthickness"))
+            self.assertEqual(label.winfo_rootx() + inset, output_x)
+
+    @unittest.skipUnless(os.name == "nt", "Requires a native Windows desktop")
     def test_options_scroll_without_moving_the_footer(self):
         try:
             root = tk.Tk()
