@@ -24,6 +24,7 @@ from tkinter import messagebox, ttk
 
 from relay_common import (
     DEFAULT_CONFIG,
+    REPO_URL,
     VERSION,
     CloneOptions,
     GitOptions,
@@ -69,7 +70,6 @@ MAX_COLS, MAX_ROWS = 400, 300
 OPTIONS_PAGES = ("Connection", "Appearance", "Text", "Window", "Traffic", "Profiles", "Repositories")
 LIGHT_LIST_BG = "#FFFFFF"
 LIGHT_SELECT = "#CCE8FF"
-REPO_URL = "https://github.com/sunbines/git-relay"
 AUTHOR = "sunbines"
 CWD_MARK = "__GR_CWD__"
 

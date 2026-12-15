@@ -25,6 +25,7 @@ from pathlib import Path, PurePosixPath
 from toml_parse import parse_toml
 
 VERSION = "1.6"
+REPO_URL = "https://github.com/sunbines/git-relay"
 MIB = 1 << 20
 DEFAULT_DOWNLOAD_DIR = "/root"
 DEFAULT_REMOTE_USER = "root"
@@ -85,12 +86,11 @@ def version_report() -> str:
     else:
         metadata = checkout_revision(Path(__file__).resolve().parents[1])
 
-    lines = [f"git-relay v{VERSION}"]
+    lines = [f"git-relay v{VERSION}", f"Repository: {REPO_URL}"]
     if metadata.get("commit"):
         modified = " (tracked files modified)" if metadata.get("modified") else ""
         lines.append(f"Commit: {metadata['commit']}{modified}")
         lines.append(f"Commit date: {metadata['committed_at']}")
-        lines.append(f"Commit subject: {metadata['subject']}")
     else:
         lines.append("Commit: unavailable")
     if metadata.get("built_at"):

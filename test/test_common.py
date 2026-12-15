@@ -103,6 +103,8 @@ class ConfigurationTests(TempCase):
              patch.object(common, "checkout_revision") as checkout:
             version = common.version_report()
         self.assertIn("Commit: abcdef", version)
+        self.assertNotIn("Commit subject", version)
+        self.assertIn(f"Repository: {common.REPO_URL}", version)
         self.assertIn("Built: 2026-12-02", version)
         checkout.assert_not_called()
 
