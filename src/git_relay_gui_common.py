@@ -201,7 +201,7 @@ def save_config(path: Path, remote: Remote, options: CloneOptions,
                 force_clone: bool = False) -> None:
     """Persist the config file without ever writing the password to disk."""
     lines = [
-        "# git-relay 配置（由图形界面保存，不包含密码）",
+        "# git-relay 配置（由图形界面保存，不包含明文密码）",
         "# 密码请在图形界面输入，或设置 GIT_RELAY_PASSWORD 环境变量。",
         "",
         "[remote]",
@@ -258,9 +258,9 @@ class UiKitMixin:
         """Create a padded label frame laid out as a four-column form section."""
         frame = ttk.LabelFrame(parent, text=title, padding=(12, 8))
         frame.grid(row=row, column=0, sticky="ew", pady=(0, 10))
-        frame.columnconfigure(0, minsize=88)
+        frame.columnconfigure(0, minsize=0)
         frame.columnconfigure(1, weight=1)
-        frame.columnconfigure(2, minsize=52)
+        frame.columnconfigure(2, minsize=0)
         frame.columnconfigure(3, weight=1)
         return frame
 
@@ -271,18 +271,23 @@ class UiKitMixin:
                          anchor="w")
 
     def _hint(self, parent: tk.Widget, text: str, row: int,
-              column: int = 1, span: int = 3) -> None:
-        """Place a dimmed helper line under a form row."""
-        ttk.Label(parent, text=text, foreground=LIGHT_DIM).grid(
-            row=row, column=column, columnspan=span, sticky="w",
-            pady=(2, 2))
+              column: int = 0, span: int = 4) -> None:
+        """Place a dimmed helper line that wraps to the dialog width."""
+        label = ttk.Label(parent, text=text, foreground=LIGHT_DIM,
+                          justify="left", wraplength=420)
+        label.grid(row=row, column=column, columnspan=span, sticky="w",
+                   pady=(2, 2))
+        hints = getattr(self, "_option_hints", None)
+        if hints is not None:
+            hints.append(label)
 
     def _entry(self, parent: tk.Widget, var: tk.StringVar,
                width: int | None = None, show: str | None = None) -> ttk.Entry:
         """Create an entry bound to var, optionally sized or masked."""
-        entry = ttk.Entry(parent, textvariable=var)
-        if width:
-            entry.configure(width=width)
+        # A width of one character lets the grid column decide the real width,
+        # so the form shrinks and grows with the dialog instead of forcing a
+        # horizontal scrollbar on scaled Windows displays.
+        entry = ttk.Entry(parent, textvariable=var, width=width or 1)
         if show:
             entry.configure(show=show)
         return entry

@@ -43,6 +43,7 @@ py-modules = [
     "relay_history",
     "relay_traffic",
     "relay_resume",
+    "relay_secret",
     "relay_ops",
     "relay_ssh",
     "toml_parse",

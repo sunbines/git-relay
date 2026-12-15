@@ -72,7 +72,7 @@ git-relay history -n 20
 
 其它需要交互输入的程序（`ssh` 密码提示、`vi`、`top`）依赖真正的 TTY，当前终端不支持，请在本机 Git Bash 窗口里执行。
 
-`set` 支持的配置项：`host`、`port`、`user`、`password`、`key`、`backend`、`url`、`dest`、`depth`、`branch`、`recurse`、`mode`。密码不会回显，也不会写入配置文件。`branch` 只对本次克隆生效，不会持久化。上下方向键翻历史命令；右键菜单提供 Copy / Paste / Clear（每项都标着快捷键，见下）。
+`set` 支持的配置项：`host`、`port`、`user`、`password`、`key`、`backend`、`url`、`dest`、`depth`、`branch`、`recurse`、`mode`。密码不会回显，也不会写入配置文件；在 Options 里保存后会加密保存在配置文件旁（见下文）。`branch` 只对本次克隆生效，不会持久化。上下方向键翻历史命令；右键菜单提供 Copy / Paste / Clear（每项都标着快捷键，见下）。
 
 **Tab 补全**：第一个词按 Tab 补命令名（内置命令优先，其次是 PATH 里的程序和 Git Bash 自带的 `ls` / `grep` 等；例如输入 `git-re` 再按 Tab 得到 `git-relay`），`git-relay` 后面按 Tab 补子命令，其余位置补当前目录下的文件和文件夹（`cd F:/git-r` → `cd F:/git-relay/`，目录会带上 `/` 好接着往下补）。有多个候选时先补到公共前缀，补不动就把候选分行列出——回显行也会一起打印出来，方便对照。
 
@@ -87,7 +87,7 @@ git-relay history -n 20
 
 这些改动都是即时预览：只有点 **Apply** / **Save** 才会写入配置（`[ui]` 段的 `prompt_color`、`font_size`、`columns`、`rows`），**Cancel** 会恢复保存时的值。底部与 Git Bash 的 Options 一致：**[ Save ]** 保存并关闭，**[ Cancel ]** 关闭并放弃修改，**[ Apply ]** 保存但不关闭，**[ About... ]** 显示版本、构建时间、运行环境、版权、许可证和项目主页（与 mintty 的 About 一致）。
 
-**[ 测试连接 ]** 的结果会弹窗显示：成功时提示 `Connected to user@host`，失败时带上具体原因（输出的最后几行），同时在终端日志里保留完整记录。配置有误时同样弹窗提示。
+**[ 测试连接 ]** 的结果会弹窗显示：成功时提示 `Connected to user@host`，失败时带上具体原因（输出的最后几行），同时在终端日志里保留完整记录。配置有误时同样弹窗提示；如果既没有密码也没有私钥，失败原因会提示先输入密码或设置 `GIT_RELAY_PASSWORD`。
 
 **保存目录**决定 `git-relay clone <url>` 省略目标目录时仓库落在哪：下载到 `<保存目录>/<仓库名>`，目录不存在会自动创建；留空则用当前目录。命令里显式写了目标目录时以命令为准。
 
@@ -111,13 +111,13 @@ git-relay history -n 20
 
 快捷键只在终端窗口里生效，Options / About 对话框打开时不会误触发。有任务在跑时，Fetch / Pull / Push / Test connection 会和菜单项一样被拒绝，并提示 `a task is still running`。
 
-**[ Apply ]** / **[ Save ]** 会把服务器、用户、端口、私钥和默认克隆选项（不含密码）写入配置文件，窗口底部会用绿色显示实际写入的路径；写入失败则在同一位置显示红色错误原因（例如没有权限），不再只写进被对话框挡住的终端日志。
+**[ Apply ]** / **[ Save ]** 会把服务器、用户、端口、私钥和默认克隆选项写入配置文件，窗口底部会用绿色显示实际写入的路径；写入失败则在同一位置显示红色错误原因（例如没有权限），不再只写进被对话框挡住的终端日志。配置文件里不包含明文密码。
 
 Windows 下配置文件默认位于 `%APPDATA%\git-relay\git-relay.toml`（通常是 `C:\Users\<用户>\AppData\Roaming\git-relay\git-relay.toml`）。若旧的 `\etc\git-relay\git-relay.toml` 已存在，则继续沿用旧文件，不会因为升级而读不到原配置。用 `-c/--config` 可以指定其他路径。
 
 **[ Apply ]** / **[ Save ]** 同时会把修改提交到当前会话（提示符里的 `user@host` 会立即更新）。**[ Cancel ]**、`Esc` 和窗口关闭按钮都会放弃尚未保存的修改，回到上次保存的状态。
 
-密码不会落盘。下次启动需要重新输入，或设置 `GIT_RELAY_PASSWORD` 环境变量。
+Windows 下密码用当前 Windows 用户的 DPAPI 加密后保存在配置文件旁的 `<配置文件名>.secret`（例如 `git-relay.toml.secret`），不使用明文，也不会写进配置文件。下次启动或重新打开 Options 时会自动填回 Password，直接点 Test connection 即可。把 Password 清空后保存会删除已保存的密码；设置 `GIT_RELAY_PASSWORD` 环境变量时优先使用环境变量。非 Windows 平台不保存密码，只保留在当前会话内存中。
 
 启动失败时会弹出提示，详细堆栈写入 `git-relay-error.log`（源码运行在仓库根目录，exe 运行在 exe 同目录）。
 

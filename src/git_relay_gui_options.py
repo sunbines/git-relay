@@ -20,6 +20,7 @@ import tkinter as tk
 from tkinter import colorchooser, filedialog, font as tkfont, simpledialog, ttk
 
 import relay_history
+import relay_secret
 import relay_traffic
 
 from relay_common import (
@@ -210,6 +211,15 @@ class OptionsMixin:
         def fit_page(_event=None) -> None:
             page = self.options_pages[OPTIONS_PAGES[self.options_page_index]]
             width = viewport.winfo_width()
+            # Hint labels wrap to the space the viewport really gives us, so
+            # high-DPI fonts never push the form into horizontal scrolling.
+            wrap = max(240, width - 56)
+            for hint in self._option_hints:
+                try:
+                    hint.configure(wraplength=wrap)
+                except tk.TclError:
+                    pass
+            page.update_idletasks()
             required_width = page.winfo_reqwidth()
             viewport.itemconfigure(page_window, width=max(width, required_width))
             if required_width > width:
@@ -227,6 +237,7 @@ class OptionsMixin:
         win.bind("<Button-5>", self._scroll_options_page)
         win.bind("<FocusIn>", self._reveal_options_focus)
         self.options_pages: dict[str, ttk.Frame] = {}
+        self._option_hints: list[ttk.Label] = []
         for name in OPTIONS_PAGES:
             page = ttk.Frame(pages)
             page.columnconfigure(0, weight=1)
@@ -271,10 +282,23 @@ class OptionsMixin:
         self.options_page_index = 0
         self.options_pages[OPTIONS_PAGES[0]].grid(row=0, column=0, sticky="ew")
         self._select_options_page(0)
-        width = min(840, win.winfo_screenwidth() - 48)
-        height = min(550, win.winfo_screenheight() - 104)
+        # Size the dialog from its content and the screen instead of a fixed
+        # tiny box: at 125-200 % DPI scaling the forms were taller and wider
+        # than 840x550, so fields and buttons were clipped.
+        # Size the dialog like the original Git Bash options window: a narrow
+        # column with roomy height, scaled with the display DPI. The forms
+        # reflow to the width and scroll vertically, so the window no longer
+        # has to stretch sideways to show every field.
+        try:
+            factor = float(win.tk.call("tk", "scaling")) / (96.0 / 72.0)
+        except (tk.TclError, ValueError):
+            factor = 1.0
+        factor = max(0.8, factor)
+        screen_width, screen_height = win.winfo_screenwidth(), win.winfo_screenheight()
+        width = min(max(640, round(760 * factor)), screen_width - 48)
+        height = min(max(540, round(600 * factor)), screen_height - 80)
         win.geometry(f"{width}x{height}")
-        win.minsize(min(width, 740), min(height, 420))
+        win.minsize(min(width, round(640 * factor)), min(height, round(480 * factor)))
         self.options_win = win
 
     def _scroll_options_page(self, event) -> str | None:
@@ -338,7 +362,8 @@ class OptionsMixin:
                      self.backend_var).grid(
             row=5, column=1, columnspan=3, sticky="w", pady=4)
         self._hint(remote, "Password login: prefer paramiko. "
-                           "Key login: auto or openssh.", 6)
+                           "Key login: auto or openssh.\n"
+                           "Saved passwords are encrypted for your Windows user.", 6)
 
         # Clone options other than the download directory (url / dest /
         # depth / branch / mode) are no longer form fields: cloning is driven
@@ -1209,7 +1234,8 @@ class OptionsMixin:
                                           if line.strip()))
 
     def _save_settings(self, profile_target: Path | None = None) -> bool:
-        """Validate and persist the config, leaving the password out; True on success."""
+        """Validate and persist the config and the encrypted password; True on success."""
+        target_path = profile_target or self.config_path
         try:
             remote = self._remote_from_fields()
             options = self._options_from_fields()
@@ -1222,13 +1248,15 @@ class OptionsMixin:
             right_click_copy_paste = self.right_click_copy_paste_var.get()
             force_clone = self.force_clone_var.get()
             window_opacity = round(self.opacity_scale.get())
-            # The password is never persisted: it lives in memory or in
-            # GIT_RELAY_PASSWORD.
-            save_config(profile_target or self.config_path, remote, options, git,
+            # The config never contains the password. On Windows it is kept
+            # encrypted with DPAPI beside the config; elsewhere it stays in
+            # memory or in GIT_RELAY_PASSWORD.
+            save_config(target_path, remote, options, git,
                         self.prompt_color, self.font_size,
                         self.window_cols, self.window_rows,
                         right_click_copy_paste=right_click_copy_paste,
                         window_opacity=window_opacity, force_clone=force_clone)
+            password_stored = relay_secret.save_password(target_path, remote.password)
         except Exception as exc:
             self._set_options_status(f"Save failed: {exc}", error=True)
             self._error(f"cannot save the settings: {exc}")
@@ -1247,9 +1275,25 @@ class OptionsMixin:
             self.config_path = profile_target
             self._fill_fields_from_memory()
         self._refresh_prompt()
-        self._set_options_status(f"Saved to {self.config_path}")
-        self._append(f"[gui] settings saved (password not stored): {self.config_path}\n")
-        self.status_var.set("settings saved; the password is not written to disk")
+        if remote.password and relay_secret.is_available():
+            if password_stored:
+                self._set_options_status(
+                    f"Saved to {self.config_path} (password encrypted for this Windows user)")
+                self._append(
+                    f"[gui] settings saved; password encrypted with DPAPI: {self.config_path}\n")
+                self.status_var.set("settings saved; password stored encrypted for this user")
+            else:
+                self._set_options_status(
+                    f"Saved to {self.config_path}, but the password could not be stored",
+                    error=True)
+                self._append(
+                    f"[gui] settings saved, but the encrypted password could not be written: "
+                    f"{relay_secret.secret_path(self.config_path)}\n")
+                self.status_var.set("settings saved; password not stored")
+        else:
+            self._set_options_status(f"Saved to {self.config_path}")
+            self._append(f"[gui] settings saved (password not stored): {self.config_path}\n")
+            self.status_var.set("settings saved; the password is not written to disk")
         return True
 
     def _save_and_close(self) -> None:
@@ -1274,7 +1318,11 @@ class OptionsMixin:
         def action() -> None:
             """Run check and turn a non-zero exit into a RelayError."""
             if check(remote, self.verbose, options=options, cache_dir=cache_dir, repo_url=repo_url) != 0:
-                raise RelayError(f"cannot connect to {target}")
+                reason = f"cannot connect to {target}"
+                if not remote.password and not remote.key:
+                    reason += ("; no password or private key is set "
+                               "(enter the password or set GIT_RELAY_PASSWORD)")
+                raise RelayError(reason)
 
         self._start_task("Test connection", action, "connection check passed",
                          notify=True, success_message=f"Connected to {target}")
@@ -1287,6 +1335,8 @@ class OptionsMixin:
         except (RelayError, OSError) as exc:
             self._error(f"failed to read the config: {exc}")
             return False
+        if not remote.password:
+            remote.password = relay_secret.load_password(path)
         self.remote, self.options, self.git = remote, options, git
         self.config_path = path
         ui_settings = _read_ui_settings(path)

@@ -58,6 +58,7 @@ from relay_ops import (
     push_remote,
 )
 import relay_history
+import relay_secret
 import relay_traffic
 from git_relay_gui_common import (
     BG,
@@ -514,6 +515,10 @@ class RelayGUI(OptionsMixin, DialogMixin):
             self.remote, self.options, self.git = (
                 Remote(), CloneOptions(), GitOptions())
             self.startup_error = str(exc)
+        if not self.remote.password:
+            # A password saved from the Options dialog is stored encrypted
+            # beside the config, never inside it.
+            self.remote.password = relay_secret.load_password(config_path)
         if backend_override:
             self.remote.backend = backend_override
 

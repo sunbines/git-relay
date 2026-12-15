@@ -10,9 +10,10 @@ from support import TempCase
 
 import git_relay_gui_launcher as launcher
 import relay_history
+import relay_secret
 import relay_traffic
 import win_cpu
-from relay_common import CloneOptions, GitOptions, Remote, load_config
+from relay_common import CloneOptions, GitOptions, RelayError, Remote, load_config
 
 try:
     import tkinter as tk
@@ -21,6 +22,7 @@ except ImportError:
 else:
     import git_relay_gui as gui_module
     import git_relay_gui_common as common
+    import git_relay_gui_options as options_module
     from git_relay_gui_options import OptionsMixin, _budget_bytes, _budget_fields
 
 
@@ -172,6 +174,63 @@ class GuiHelpersTests(TempCase):
         self.assertEqual((git.mode, git.repo_dir, git.cache_dir, git.repositories),
                          ("direct", "repo", "/mirror", ("A", "B")))
 
+    def test_test_connection_explains_missing_credentials(self):
+        options = OptionsMixin()
+        options.verbose = False
+        options.git = GitOptions()
+        options.host_var = Mock(get=Mock(return_value="relay.example"))
+        options.user_var = Mock(get=Mock(return_value="git"))
+        options.port_var = Mock(get=Mock(return_value="22"))
+        options.password_var = Mock(get=Mock(return_value=""))
+        options.key_var = Mock(get=Mock(return_value=""))
+        options.backend_var = Mock(get=Mock(return_value="auto"))
+        options.traffic_budget_var = Mock(get=Mock(return_value="0"))
+        options.traffic_budget_unit_var = Mock(get=Mock(return_value="GiB"))
+        options._options_from_fields = Mock(return_value=CloneOptions())
+        options._start_task = Mock()
+        options._error = Mock()
+        options._popup = Mock()
+        with patch.object(options_module, "check", return_value=1):
+            options._test_connection()
+            action = options._start_task.call_args.args[1]
+            with self.assertRaisesRegex(RelayError, "no password or private key"):
+                action()
+        options._popup.assert_not_called()
+
+    @unittest.skipUnless(os.name == "nt" and tk is not None, "Requires Windows and Tk")
+    def test_password_survives_save_and_restart(self):
+        def new_gui():
+            try:
+                root = tk.Tk()
+            except tk.TclError as exc:
+                self.skipTest(str(exc))
+            root.withdraw()
+            return root, gui_module.RelayGUI(root, config, start_dir=self.root)
+
+        config = self.root / "git-relay.toml"
+        common.save_config(config, Remote(host="relay.example", user="git"),
+                           CloneOptions(), GitOptions())
+        root, gui = new_gui()
+        gui.password_var.set("s3cret-pass")
+        self.assertTrue(gui._save_settings())
+        stored = relay_secret.secret_path(config).read_bytes()
+        self.assertNotIn(b"s3cret-pass", stored)
+        self.assertNotIn("s3cret-pass", config.read_text(encoding="utf-8"))
+        _destroy_root(root)
+
+        root, gui = new_gui()
+        self.addCleanup(_destroy_root, root)
+        self.assertEqual(gui.password_var.get(), "s3cret-pass")
+        self.assertEqual(gui.password_entry.get(), "s3cret-pass")
+        self.assertEqual(gui.remote.password, "s3cret-pass")
+        # Test connection now uses the restored password without retyping it.
+        self.assertEqual(gui._remote_from_fields().password, "s3cret-pass")
+
+        gui.password_var.set("")
+        self.assertTrue(gui._save_settings())
+        self.assertFalse(relay_secret.secret_path(config).exists())
+        self.assertEqual(relay_secret.load_password(config), "")
+
     @unittest.skipUnless(os.name == "nt", "Requires a native Windows desktop")
     def test_window_history_and_traffic_page_smoke(self):
         try:
@@ -218,9 +277,21 @@ class GuiHelpersTests(TempCase):
         win = gui.options_win
         viewport = gui.options_viewport
         size = (win.winfo_width(), win.winfo_height())
-        self.assertLessEqual(size[0], 840)
-        self.assertLessEqual(size[1], 550)
+        self.assertLessEqual(size[0], root.winfo_screenwidth() - 48)
+        self.assertLessEqual(size[1], root.winfo_screenheight() - 80)
+        connection = gui.options_pages["Connection"]
+        self.assertEqual(viewport.xview(), (0.0, 1.0))
+        self.assertLessEqual(connection.winfo_reqwidth(), viewport.winfo_width())
+        for hint in gui._option_hints:
+            self.assertLessEqual(int(hint.cget("wraplength")), viewport.winfo_width())
+
+        # Force a short window so the form must scroll vertically; the footer
+        # stays put and horizontal scrolling is still unnecessary.
+        min_width, min_height = win.minsize()
+        win.geometry(f"{size[0]}x300")
+        root.update()
         self.assertLess(viewport.yview()[1], 1.0)
+        self.assertEqual(viewport.xview(), (0.0, 1.0))
         footer_y = gui.save_button.winfo_rooty()
         gui._scroll_options_page(SimpleNamespace(widget=viewport, num=5, delta=0))
         root.update()
@@ -231,7 +302,31 @@ class GuiHelpersTests(TempCase):
         root.update()
         self.assertFalse(gui.options_pages["Connection"].winfo_ismapped())
         self.assertEqual(viewport.yview(), (0.0, 1.0))
-        self.assertEqual((win.winfo_width(), win.winfo_height()), size)
+        self.assertEqual((win.winfo_width(), win.winfo_height()), (size[0], min_height))
+        # Compact portrait-ish column rather than a stretched panel.
+        self.assertLess(size[0], size[1] * 1.6)
+        self.assertEqual(min_width, win.minsize()[0])
+
+    @unittest.skipUnless(os.name == "nt", "Requires a native Windows desktop")
+    def test_options_fit_high_dpi_without_horizontal_clipping(self):
+        try:
+            root = tk.Tk()
+        except tk.TclError as exc:
+            self.skipTest(str(exc))
+        self.addCleanup(_destroy_root, root)
+        root.withdraw()
+        root.tk.call("tk", "scaling", 2.0)
+        gui = gui_module.RelayGUI(root, self.root / "missing.toml", start_dir=self.root)
+        gui._show_options()
+        root.update()
+        viewport = gui.options_viewport
+        names = list(gui.options_pages)
+        for index, name in enumerate(names):
+            gui._select_options_page(index)
+            root.update()
+            page = gui.options_pages[name]
+            self.assertEqual(viewport.xview(), (0.0, 1.0), msg=name)
+            self.assertLessEqual(page.winfo_reqwidth(), viewport.winfo_width(), msg=name)
 
     @unittest.skipUnless(os.name == "nt", "Requires a native Windows desktop")
     def test_traffic_budget_saves_bytes_and_table_fits_small_results(self):
