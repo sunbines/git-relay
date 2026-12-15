@@ -30,6 +30,7 @@ from relay_common import (
     GitOptions,
     Remote,
 )
+from git_relay_i18n import tr
 from toml_parse import parse_toml
 
 
@@ -67,7 +68,7 @@ MIN_FONT_SIZE, MAX_FONT_SIZE = 8, 20
 DEFAULT_WIN_WIDTH, DEFAULT_WIN_HEIGHT = 900, 560
 MAX_COLS, MAX_ROWS = 400, 300
 # Pages of the Options dialog, in display order.
-OPTIONS_PAGES = ("Connection", "Appearance", "Text", "Window", "Traffic", "Profiles", "Repositories")
+OPTIONS_PAGES = ("Connection", "Directories", "Appearance", "Text", "Window", "Traffic", "Profiles", "Repositories")
 LIGHT_LIST_BG = "#FFFFFF"
 LIGHT_SELECT = "#CCE8FF"
 AUTHOR = "sunbines"
@@ -253,10 +254,13 @@ class UiKitMixin:
     """ttk factory helpers shared by the terminal window and the dialogs."""
 
     # ---------- Native light-theme widgets used by the Options dialog ----------
+    # Every caption, hint and button goes through tr() here, so a page only
+    # writes the English source text and the whole dialog follows the language
+    # chosen in the installer.
     def _section(self, parent: tk.Widget, row: int, title: str,
                  expand: bool = False) -> ttk.Frame:
         """Create a padded label frame laid out as a four-column form section."""
-        frame = ttk.LabelFrame(parent, text=title, padding=(12, 8))
+        frame = ttk.LabelFrame(parent, text=tr(title), padding=(12, 8))
         frame.grid(row=row, column=0, sticky="ew", pady=(0, 10))
         frame.columnconfigure(0, minsize=0)
         frame.columnconfigure(1, weight=1)
@@ -267,13 +271,13 @@ class UiKitMixin:
     def _label(self, parent: tk.Widget, text: str,
                color: str | None = None) -> ttk.Label:
         """Create a left-aligned label in the light dialog palette."""
-        return ttk.Label(parent, text=text, foreground=color or LIGHT_FG,
+        return ttk.Label(parent, text=tr(text), foreground=color or LIGHT_FG,
                          anchor="w")
 
     def _hint(self, parent: tk.Widget, text: str, row: int,
               column: int = 0, span: int = 4) -> None:
         """Place a dimmed helper line that wraps to the dialog width."""
-        label = ttk.Label(parent, text=text, foreground=LIGHT_DIM,
+        label = ttk.Label(parent, text=tr(text), foreground=LIGHT_DIM,
                           justify="left", wraplength=420)
         label.grid(row=row, column=column, columnspan=span, sticky="w",
                    pady=(2, 2))
@@ -297,7 +301,7 @@ class UiKitMixin:
                show: str | None = None, col: int = 0,
                entry_col: int = 1) -> ttk.Entry:
         """Lay out a caption plus entry on one form row and return the entry."""
-        ttk.Label(parent, text=label, anchor="w").grid(
+        ttk.Label(parent, text=tr(label), anchor="w").grid(
             row=row, column=col, sticky="w", padx=(0, 10), pady=4)
         entry = self._entry(parent, var, width=width, show=show)
         entry.grid(row=row, column=entry_col, columnspan=span,
@@ -307,7 +311,7 @@ class UiKitMixin:
     def _button(self, parent: tk.Widget, text: str, command,
                 accent: bool = False) -> ttk.Button:
         """Create a button, optionally flagged as the dialog's default action."""
-        button = ttk.Button(parent, text=text, command=command)
+        button = ttk.Button(parent, text=tr(text), command=command)
         if accent:
             try:
                 button.configure(default="active")
@@ -318,7 +322,7 @@ class UiKitMixin:
     def _check(self, parent: tk.Widget, text: str, variable: tk.BooleanVar,
                command=None) -> ttk.Checkbutton:
         """Create a checkbutton bound to a BooleanVar."""
-        return ttk.Checkbutton(parent, text=text, variable=variable,
+        return ttk.Checkbutton(parent, text=tr(text), variable=variable,
                                command=command)
 
     def _choice(self, parent: tk.Widget, values: tuple[str, ...],
@@ -385,12 +389,12 @@ class DialogMixin(UiKitMixin):
         return [
             first,
             "\N{COPYRIGHT SIGN} " + time.strftime("%Y") + " " + AUTHOR,
-            "License: not declared yet, see the project page.",
-            "Icon: Git logo by Jason Long, CC BY 3.0.",
-            "There is no warranty, to the extent permitted by law.",
+            tr("License: not declared yet, see the project page."),
+            tr("Icon: Git logo by Jason Long, CC BY 3.0."),
+            tr("There is no warranty, to the extent permitted by law."),
             "",
-            "Please report bugs or request enhancements through the issue",
-            "tracker on the git-relay project page located at",
+            tr("Please report bugs or request enhancements through the issue"),
+            tr("tracker on the git-relay project page located at"),
         ]
 
     def _about_image(self):
@@ -427,7 +431,7 @@ class DialogMixin(UiKitMixin):
         parent = self._popup_parent()
         win = tk.Toplevel(parent)
         self.about_win = win
-        win.title("About git-relay")
+        win.title(tr("About git-relay"))
         self._set_window_icon(win)
         dialog_bg = ttk.Style(win).lookup("TFrame", "background") or LIGHT_BG
         win.configure(bg=dialog_bg)

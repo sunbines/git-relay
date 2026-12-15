@@ -94,6 +94,10 @@ Source: "{#RepoRoot}\dist\{#AppExe}"; DestDir: "{app}"; Flags: ignoreversion
 Source: "{#RepoRoot}\README.md"; DestDir: "{app}"; Flags: ignoreversion
 Source: "{#RepoRoot}\conf\git-relay.toml.example"; DestDir: "{app}"; Flags: ignoreversion
 
+[UninstallDelete]
+; Written by CurStepChanged below, so Setup does not know about it on its own.
+Type: files; Name: "{app}\git-relay.language"
+
 [Icons]
 Name: "{group}\{#AppName}"; Filename: "{app}\{#AppExe}"
 Name: "{group}\{cm:UninstallProgram,{#AppName}}"; Filename: "{uninstallexe}"
@@ -252,6 +256,24 @@ begin
   Result := '';
   if not CloseApp() then
     Result := ExpandConstant('{cm:CloseAppFailed}');
+end;
+
+// Records the language picked in the wizard so the app shows its interface in
+// the same language: "zh" for Simplified Chinese, "en" for anything else. The
+// file sits next to git-relay.exe, which is where the app looks for it (see
+// src\git_relay_i18n.py); the environment variable GIT_RELAY_LANG overrides it.
+procedure CurStepChanged(CurStep: TSetupStep);
+var
+  LanguageCode: String;
+begin
+  if CurStep = ssPostInstall then begin
+    if ActiveLanguage = 'chinesesimplified' then
+      LanguageCode := 'zh'
+    else
+      LanguageCode := 'en';
+    if not SaveStringToFile(ExpandConstant('{app}\git-relay.language'), LanguageCode, False) then
+      Log('git-relay: could not write the interface language file');
+  end;
 end;
 
 function InitializeUninstall(): Boolean;

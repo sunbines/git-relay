@@ -53,9 +53,14 @@ from git_relay_gui_common import (
     _read_ui_settings,
     save_config,
 )
+from git_relay_i18n import month_name, tr, weekday_abbr
 
 
 _BUDGET_UNITS = {unit: 1024 ** power for power, unit in enumerate(("B", "KiB", "MiB", "GiB", "TiB"))}
+# Canonical period names: the combobox shows them translated, the code keeps
+# comparing against these.
+_TRAFFIC_PERIODS = ("All time", "This month", "Last month", "Custom")
+MAIN_CONFIG = "(Main config)"
 
 
 def _budget_fields(budget: int) -> tuple[str, str]:
@@ -76,14 +81,14 @@ def _budget_bytes(amount: str, unit: str) -> int:
     """Convert a decimal budget without rounding or binary floating-point error."""
     text = amount.strip() or "0"
     if not re.fullmatch(r"(?:[0-9]+(?:\.[0-9]*)?|\.[0-9]+)", text):
-        raise ValueError("Enter a non-negative monthly budget.")
+        raise ValueError(tr("Enter a non-negative monthly budget."))
     scale = _BUDGET_UNITS.get(unit)
     if scale is None:
-        raise ValueError("Choose a unit for the monthly budget.")
+        raise ValueError(tr("Choose a unit for the monthly budget."))
     numerator, denominator = Decimal(text).as_integer_ratio()
     count, remainder = divmod(numerator * scale, denominator)
     if remainder:
-        raise ValueError("The monthly budget must equal a whole number of bytes.")
+        raise ValueError(tr("The monthly budget must equal a whole number of bytes."))
     return count
 
 
@@ -114,7 +119,7 @@ class OptionsMixin:
     def _build_options(self) -> None:
         """Build the hidden Options dialog: page list left, page content right."""
         win = tk.Toplevel(self.root)
-        win.title("git-relay Options")
+        win.title(tr("git-relay Options"))
         self._set_window_icon(win)
         style = ttk.Style(win)
         # Borrow the theme background so the dialog matches native light windows.
@@ -150,7 +155,7 @@ class OptionsMixin:
         rule_x = 14
         stub_x = 23
         text_x = 29
-        widest = max(nav_font.measure(name) for name in OPTIONS_PAGES)
+        widest = max(nav_font.measure(tr(name)) for name in OPTIONS_PAGES)
         canvas = tk.Canvas(
             nav, bg=LIGHT_LIST_BG, bd=0, highlightthickness=0, takefocus=0,
             width=max(164, text_x + widest + 24),
@@ -175,11 +180,12 @@ class OptionsMixin:
             canvas.create_line(rule_x, y, rule_x + 1, y, fill=LIGHT_DIM)
             for x in range(rule_x + 3, stub_x + 1, 3):
                 canvas.create_line(x, y, x + 1, y, fill=LIGHT_DIM)
+            shown = tr(name)
             box = canvas.create_rectangle(
                 text_x - 4, y - selection_half_height,
-                text_x + nav_font.measure(name) + 4, y + selection_half_height,
+                text_x + nav_font.measure(shown) + 4, y + selection_half_height,
                 fill=LIGHT_LIST_BG, outline="")
-            label = canvas.create_text(text_x, y, text=name, anchor="w",
+            label = canvas.create_text(text_x, y, text=shown, anchor="w",
                                        fill=LIGHT_FG, font="TkDefaultFont")
             self.options_nav_rows.append((label, box))
         canvas.bind("<Button-1>", self._pick_options_page)
@@ -244,6 +250,7 @@ class OptionsMixin:
             self.options_pages[name] = page
 
         self._build_options_connection(self.options_pages["Connection"])
+        self._build_options_directories(self.options_pages["Directories"])
         self._build_options_appearance(self.options_pages["Appearance"])
         self._build_options_text(self.options_pages["Text"])
         self._build_options_window(self.options_pages["Window"])
@@ -333,7 +340,7 @@ class OptionsMixin:
                 move((start + offset + size - visible) / total)
 
     def _build_options_connection(self, page: ttk.Frame) -> None:
-        """Connection page: relay host, credentials and download directory."""
+        """Connection page: relay host and credentials."""
         remote = self._section(page, 0, "Remote")
         # The test button sits beside the Host field: it is about the values
         # typed in this section, and the bottom row keeps only About, Save,
@@ -365,10 +372,12 @@ class OptionsMixin:
                            "Key login: auto or openssh.\n"
                            "Saved passwords are encrypted for your Windows user.", 6)
 
+    def _build_options_directories(self, page: ttk.Frame) -> None:
+        """Directories page: where clones land and which repository sync uses."""
         # Clone options other than the download directory (url / dest /
         # depth / branch / mode) are no longer form fields: cloning is driven
         # from the terminal with `git-relay clone ...`.
-        local = self._section(page, 1, "Download directory")
+        local = self._section(page, 0, "Download directory")
         self._field(local, 0, "Directory", self.dir_var, span=2)
         self._button(local, "Browse...", self._browse_dir).grid(
             row=0, column=3, sticky="w", padx=(10, 0), pady=4)
@@ -384,7 +393,7 @@ class OptionsMixin:
         self._check(local, "Resume interrupted clone transfers", self.clone_resume_var).grid(
             row=4, column=0, columnspan=4, sticky="w", pady=2)
 
-        sync = self._section(page, 2, "Sync repository")
+        sync = self._section(page, 1, "Sync repository")
         self._field(sync, 0, "Directory", self.repo_dir_var, span=2)
         self._button(sync, "Browse...", self._browse_repo_dir).grid(
             row=0, column=3, sticky="w", padx=(10, 0), pady=4)
@@ -399,8 +408,8 @@ class OptionsMixin:
         self.prompt_color_box = ttk.Combobox(
             look, textvariable=self.prompt_color_var, state="readonly",
             width=18,
-            values=[f"{name} {value}" for name, value in PROMPT_COLORS]
-            + [CUSTOM_COLOR_LABEL])
+            values=[f"{tr(name)} {value}" for name, value in PROMPT_COLORS]
+            + [tr(CUSTOM_COLOR_LABEL)])
         self.prompt_color_box.grid(row=0, column=1, sticky="w", pady=4)
         self.prompt_color_box.bind("<<ComboboxSelected>>",
                                    self._pick_prompt_color)
@@ -450,9 +459,9 @@ class OptionsMixin:
         self.rows_box = self._size_spinbox(
             size, self.window_rows_var, 0, MAX_ROWS, self._pick_window_size)
         self.rows_box.grid(row=0, column=3, sticky="w", pady=4)
-        self._hint(size, "Columns and rows are counted in characters.\n"
-                          f"0 x 0 means the default window "
-                          f"({DEFAULT_WIN_WIDTH} x {DEFAULT_WIN_HEIGHT}).", 1,
+        self._hint(size, tr("Columns and rows are counted in characters.\n"
+                            "0 x 0 means the default window ({width} x {height}).").format(
+                                width=DEFAULT_WIN_WIDTH, height=DEFAULT_WIN_HEIGHT), 1,
                    span=4)
 
         appearance = self._section(page, 1, "Transparency")
@@ -474,13 +483,17 @@ class OptionsMixin:
 
     def _build_options_traffic(self, page: ttk.Frame) -> None:
         filters = self._section(page, 0, "Period")
-        self.traffic_period = tk.StringVar(value="All time")
+        # traffic_period always holds a canonical name; the combobox shows the
+        # translated label and maps the pick back onto it.
+        self.traffic_period = tk.StringVar(value=_TRAFFIC_PERIODS[0])
+        self.traffic_period_display = tk.StringVar(value=tr(self.traffic_period.get()))
+        self.traffic_period.trace_add("write", self._sync_traffic_period_display)
         self.traffic_from = tk.StringVar()
         self.traffic_to = tk.StringVar()
-        periods = ttk.Combobox(filters, textvariable=self.traffic_period, state="readonly", width=13,
-                               values=("All time", "This month", "Last month", "Custom"))
+        periods = ttk.Combobox(filters, textvariable=self.traffic_period_display, state="readonly", width=13,
+                               values=[tr(name) for name in _TRAFFIC_PERIODS])
         periods.grid(row=0, column=0, columnspan=2, sticky="w")
-        periods.bind("<<ComboboxSelected>>", lambda _event: self._refresh_traffic())
+        periods.bind("<<ComboboxSelected>>", self._pick_traffic_period)
         self.traffic_date_buttons = []
         for row, label, value, other in (
             (1, "From", self.traffic_from, self.traffic_to),
@@ -488,7 +501,7 @@ class OptionsMixin:
         ):
             self._label(filters, label).grid(row=row, column=0, sticky="w", padx=(0, 10))
             button = ttk.Button(
-                filters, text="Select date…", width=16,
+                filters, text=tr("Select date…"), width=16,
                 command=lambda label=label, value=value, other=other:
                     self._pick_traffic_date(label, value, other))
             button.grid(row=row, column=1, sticky="w", pady=4)
@@ -508,7 +521,7 @@ class OptionsMixin:
         self.traffic_budget_bar.grid(row=4, column=0, sticky="ew", padx=(0, 10))
         self.traffic_budget_status = self._label(filters, "", LIGHT_DIM)
         self.traffic_budget_status.grid(row=4, column=1, columnspan=3, sticky="w")
-        meter = ttk.LabelFrame(page, text="Relay traffic", padding=(12, 8))
+        meter = ttk.LabelFrame(page, text=tr("Relay traffic"), padding=(12, 8))
         meter.grid(row=1, column=0, sticky="ew", pady=(0, 10))
         meter.columnconfigure(0, weight=1)
         actions = ttk.Frame(meter)
@@ -527,7 +540,8 @@ class OptionsMixin:
                                           height=3, style="OptionsTraffic.Treeview")
         self.traffic_table.tag_configure("alternate", background="#F2F6FB")
         for name, title, width in zip(columns,
-                ("Relay host", "Repository", "Downloaded", "Returned", "Uploaded"), (128, 132, 106, 100, 100)):
+                (tr("Relay host"), tr("Repository"), tr("Downloaded"),
+                 tr("Returned"), tr("Uploaded")), (128, 132, 106, 100, 100)):
             self.traffic_table.heading(name, text=title, anchor="center")
             minimum = label_font.measure(title) + 18
             self.traffic_table.column(name, width=max(minimum, width), minwidth=minimum, anchor="center")
@@ -567,7 +581,7 @@ class OptionsMixin:
         hover = "#E4EDF9"
         picker = tk.Toplevel(parent, bg=panel)
         picker.withdraw()
-        picker.title("Choose date")
+        picker.title(tr("Choose date"))
         self._set_window_icon(picker)
         picker.transient(parent)
         picker.resizable(False, False)
@@ -595,7 +609,7 @@ class OptionsMixin:
         size = normal_font.actual("size")
         heading_font = (family, size + 2, "bold")
         cell = max(42, normal_font.metrics("linespace") + 16,
-                   max(normal_font.measure(day) for day in calendar.day_abbr) + 10)
+                   max(normal_font.measure(weekday_abbr(day)) for day in range(7)) + 10)
 
         def flat_button(parent, caption, command, ink=text) -> tk.Button:
             button = tk.Button(parent, text=caption, command=command, font=normal_font,
@@ -606,7 +620,7 @@ class OptionsMixin:
             button.bind("<Return>", lambda _event: button.invoke())
             return button
 
-        context = "Start date" if label == "From" else "End date"
+        context = tr("Start date") if label == "From" else tr("End date")
         if selected:
             context += f"  ·  {selected.isoformat()}"
         tk.Label(body, text=context, anchor="w", bg=panel, fg=muted).pack(fill="x", pady=(0, 5))
@@ -622,9 +636,9 @@ class OptionsMixin:
         weekdays = tk.Canvas(body, bg=panel, width=cell * 7, height=normal_font.metrics("linespace") + 8,
                              borderwidth=0, highlightthickness=0)
         weekdays.pack()
-        for column, weekday in enumerate(calendar.day_abbr):
+        for column in range(7):
             weekdays.create_text((column + 0.5) * cell, int(weekdays.cget("height")) / 2,
-                                 text=weekday, fill=muted, font=normal_font)
+                                 text=weekday_abbr(column), fill=muted, font=normal_font)
 
         days = tk.Canvas(body, bg=panel, width=cell * 7, height=cell * 6,
                          borderwidth=0, highlightthickness=0, takefocus=True)
@@ -633,15 +647,15 @@ class OptionsMixin:
         tk.Frame(body, bg="#DBE5F2", height=1).pack(fill="x", pady=(6, 7))
         footer = tk.Frame(body, bg=panel)
         footer.pack(fill="x")
-        clear = flat_button(footer, "Clear date", lambda: apply_day(""), ink=accent)
+        clear = flat_button(footer, tr("Clear date"), lambda: apply_day(""), ink=accent)
         clear.pack(side="left")
         if not selected:
             clear.configure(state="disabled")
-        today_button = flat_button(footer, "Today", lambda: apply_day(today.isoformat()), ink=accent)
+        today_button = flat_button(footer, tr("Today"), lambda: apply_day(today.isoformat()), ink=accent)
         today_button.pack(side="left")
         if not first <= today <= last:
             today_button.configure(state="disabled")
-        flat_button(footer, "Cancel", picker.destroy).pack(side="right")
+        flat_button(footer, tr("Cancel"), picker.destroy).pack(side="right")
 
         def date_at(column: int, row: int) -> date | None:
             if not (0 <= column < 7 and 0 <= row < 6):
@@ -680,7 +694,7 @@ class OptionsMixin:
                                      tags=(tag, "date_number"))
 
         def redraw_month() -> None:
-            heading.configure(text=f"{calendar.month_name[month.month]} {month.year}")
+            heading.configure(text=f"{month_name(month.month)} {month.year}")
             previous.configure(state="disabled" if month == date.min else "normal")
             following.configure(state="disabled" if month == date.max.replace(day=1) else "normal")
             paint()
@@ -740,6 +754,19 @@ class OptionsMixin:
         picker.grab_set()
         days.focus_force()
 
+    def _sync_traffic_period_display(self, *_args) -> None:
+        """Show the canonical period name in the interface language."""
+        self.traffic_period_display.set(tr(self.traffic_period.get()))
+
+    def _pick_traffic_period(self, _event=None) -> None:
+        """Map the picked label back onto its canonical period name."""
+        shown = self.traffic_period_display.get()
+        for name in _TRAFFIC_PERIODS:
+            if tr(name) == shown:
+                self.traffic_period.set(name)
+                break
+        self._refresh_traffic()
+
     def _traffic_bounds(self) -> tuple[str, str] | None:
         view = self.traffic_period.get()
         if view == "Custom":
@@ -750,7 +777,7 @@ class OptionsMixin:
         try:
             data = relay_traffic.export_csv(self._traffic_bounds(), by_repo=self.traffic_by_repo.get())
             path = filedialog.asksaveasfilename(parent=self.options_win, defaultextension=".csv",
-                                                filetypes=(("CSV files", "*.csv"),))
+                                                filetypes=((tr("CSV files"), "*.csv"),))
             if path:
                 with Path(path).open("w", encoding="utf-8-sig", newline="") as handle:
                     handle.write(data)
@@ -760,7 +787,7 @@ class OptionsMixin:
     def _refresh_traffic(self) -> None:
         view = self.traffic_period.get()
         for button, value in self.traffic_date_buttons:
-            button.configure(text=(value.get() if view == "Custom" else "") or "Select date…")
+            button.configure(text=(value.get() if view == "Custom" else "") or tr("Select date…"))
         by_repo = self.traffic_by_repo.get()
         columns = self.traffic_table.cget("columns")
         self.traffic_table.configure(displaycolumns=columns if by_repo else tuple(
@@ -773,7 +800,7 @@ class OptionsMixin:
             self.traffic_status.grid()
             rows = []
         else:
-            self.traffic_status.configure(text="" if rows else "No relay traffic recorded yet.")
+            self.traffic_status.configure(text="" if rows else tr("No relay traffic recorded yet."))
             if rows:
                 self.traffic_status.grid_remove()
             else:
@@ -782,7 +809,7 @@ class OptionsMixin:
         for index, (host, repo, upstream, returned, uploaded) in enumerate(rows):
             self.traffic_table.insert(
                 "", "end", tags=("alternate",) if index % 2 else (),
-                values=(host, repo or "(unknown)", format_size(upstream),
+                values=(host, repo or tr("(unknown)"), format_size(upstream),
                         format_size(returned), format_size(uploaded)))
         self._refresh_traffic_budget()
 
@@ -795,9 +822,11 @@ class OptionsMixin:
                 month = relay_traffic.details(relay_traffic.period(month="current"))
                 used = next((up + back + upload for address, _, up, back, upload in month if address == host), 0)
                 self.traffic_budget_bar.configure(value=min(100, used / budget * 100))
-                message = f"This month on {host}: {format_size(used)} / {format_size(budget)}"
+                message = tr("This month on {host}: {used} / {budget}").format(
+                    host=host, used=format_size(used), budget=format_size(budget))
             else:
-                message = "Set a relay host to view monthly usage." if budget else "Monthly budget disabled"
+                message = (tr("Set a relay host to view monthly usage.") if budget
+                           else tr("Monthly budget disabled"))
         except (OSError, ValueError) as exc:
             message = str(exc)
         self.traffic_budget_status.configure(text=message)
@@ -813,33 +842,38 @@ class OptionsMixin:
 
     def _refresh_profiles(self) -> None:
         names = [path.stem for path in sorted(profiles_directory(self.base_config_path).glob("*.toml"))]
-        self.profile_choice.configure(values=["(Main config)", *names])
-        active = self.config_path.stem if self.config_path.parent.name == "profiles" else "(Main config)"
-        self.profile_choice.set(active)
+        # "(Main config)" is a value the code compares against, so it is stored
+        # canonically and only the combobox label is translated.
+        self.profile_choice.configure(values=[tr(MAIN_CONFIG), *names])
+        active = self.config_path.stem if self.config_path.parent.name == "profiles" else MAIN_CONFIG
+        self.profile_choice.set(tr(active) if active == MAIN_CONFIG else active)
 
     def _open_profile(self) -> None:
         if self.running or self.shell_running or self.pending_prompt is not None:
-            self._set_options_status("Wait for the current command before switching profiles.", error=True)
+            self._set_options_status(
+                tr("Wait for the current command before switching profiles."), error=True)
             return
         name = self.profile_choice.get()
+        name = MAIN_CONFIG if name == tr(MAIN_CONFIG) else name
         try:
-            path = (self.base_config_path if name == "(Main config)"
+            path = (self.base_config_path if name == MAIN_CONFIG
                     else profile_path(self.base_config_path, name))
         except RelayError as exc:
             self._set_options_status(str(exc), error=True)
             return
         if self._load_config_from(str(path)):
             self._refresh_profiles()
-            self._set_options_status(f"Loaded {path}")
+            self._set_options_status(tr("Loaded {path}").format(path=path))
 
     def _save_profile(self) -> None:
-        name = simpledialog.askstring("Save relay profile", "Profile name", parent=self.options_win)
+        name = simpledialog.askstring(tr("Save relay profile"), tr("Profile name"),
+                                      parent=self.options_win)
         if not name:
             return
         try:
             path = profile_path(self.base_config_path, name.strip(), must_exist=False)
             if path.exists():
-                raise RelayError("That profile already exists. Load it and use Apply to update it.")
+                raise RelayError(tr("That profile already exists. Load it and use Apply to update it."))
         except RelayError as exc:
             self._set_options_status(str(exc), error=True)
             return
@@ -855,7 +889,7 @@ class OptionsMixin:
         self._hint(group, "One local repository per line.", 2)
 
     def _add_batch_repo(self) -> None:
-        path = filedialog.askdirectory(parent=self.options_win, title="Choose a repository")
+        path = filedialog.askdirectory(parent=self.options_win, title=tr("Choose a repository"))
         if path:
             head = "\n" if self.repo_list.get("1.0", "end-1c") else ""
             self.repo_list.insert("end", head + path)
@@ -865,7 +899,8 @@ class OptionsMixin:
             if self._start_fetch_all():
                 self._hide_options()
             else:
-                self._set_options_status("Batch fetch could not start. Check the terminal message.", error=True)
+                self._set_options_status(
+                    tr("Batch fetch could not start. Check the terminal message."), error=True)
 
     def _size_spinbox(self, parent: tk.Widget, variable: tk.StringVar,
                       minimum: int, maximum: int,
@@ -929,8 +964,8 @@ class OptionsMixin:
         """Neutral hint shown at the bottom of the Options dialog."""
         # The config path is left to the About window: here it pushed this
         # line past the dialog's right edge.
-        return ("Save applies and closes    ·    Apply applies without closing"
-                "    ·    Cancel discards your changes")
+        return (tr("Save applies and closes    ·    Apply applies without closing"
+                   "    ·    Cancel discards your changes"))
 
     def _set_options_status(self, text: str, error: bool = False,
                             neutral: bool = False) -> None:
@@ -990,14 +1025,14 @@ class OptionsMixin:
         """Fill the fields from memory and report which config file is loaded."""
         self._fill_fields_from_memory()
         if self.remote.host and self.remote.user:
-            self.status_var.set(f"loaded {self.config_path}")
+            self.status_var.set(tr("loaded {path}").format(path=self.config_path))
 
     def _color_label(self, color: str) -> str:
         """Name a prompt colour: preset name plus hex, or Custom plus hex."""
         for name, value in PROMPT_COLORS:
             if value.lower() == color.lower():
-                return f"{name} {value}"
-        return f"{CUSTOM_COLOR_LABEL} {color}"
+                return f"{tr(name)} {value}"
+        return f"{tr(CUSTOM_COLOR_LABEL)} {color}"
 
     def _apply_prompt_color(self, color: str) -> None:
         """Paint the prompt line, its log tag and the caret in one colour."""
@@ -1108,21 +1143,22 @@ class OptionsMixin:
     def _pick_prompt_color(self, event=None) -> None:
         """Apply the colour chosen in the Options drop-down."""
         choice = self.prompt_color_var.get()
-        if choice == CUSTOM_COLOR_LABEL or choice.startswith(
-                CUSTOM_COLOR_LABEL + " "):
+        # The label is "<name> #RRGGBB" in the interface language, so the hex
+        # value is what identifies a preset, not the word in front of it.
+        if choice == tr(CUSTOM_COLOR_LABEL) or choice.startswith(
+                tr(CUSTOM_COLOR_LABEL) + " "):
             _rgb, picked = colorchooser.askcolor(
                 color=self.prompt_color, parent=self.options_win,
-                title="Prompt color")
+                title=tr("Prompt color"))
             if picked:
                 self._apply_prompt_color(picked.upper())
             else:
                 # Cancelled: put the previous choice back in the box.
                 self.prompt_color_var.set(self._color_label(self.prompt_color))
             return
-        for name, value in PROMPT_COLORS:
-            if choice.startswith(name + " "):
-                self._apply_prompt_color(value)
-                return
+        match = re.search(r"#[0-9A-Fa-f]{6}", choice)
+        if match:
+            self._apply_prompt_color(match.group(0).upper())
 
     def _toggle_password(self) -> None:
         """Show or mask the password entry."""
@@ -1133,7 +1169,7 @@ class OptionsMixin:
         """Let the user pick a private key file."""
         initial = Path.home() / ".ssh"
         path = filedialog.askopenfilename(
-            title="Select SSH private key", parent=self.options_win,
+            title=tr("Select SSH private key"), parent=self.options_win,
             initialdir=str(initial) if initial.is_dir() else str(Path.home()))
         if path:
             self.key_var.set(path)
@@ -1142,7 +1178,7 @@ class OptionsMixin:
         """Let the user pick the directory clones are saved under."""
         initial = Path(self.options.download_dir or "").expanduser()
         path = filedialog.askdirectory(
-            title="Select download directory", parent=self.options_win,
+            title=tr("Select download directory"), parent=self.options_win,
             initialdir=(str(initial) if initial.is_dir()
                         else str(Path.home())))
         if path:
@@ -1152,7 +1188,7 @@ class OptionsMixin:
         """Let the user select a local work tree for sync operations."""
         initial = configured_sync_repo(self._git_from_fields(), self.config_path)
         path = filedialog.askdirectory(
-            title="Select default sync repository", parent=self.options_win,
+            title=tr("Select default sync repository"), parent=self.options_win,
             initialdir=str(initial if initial and initial.is_dir() else self.cwd))
         if path:
             self.repo_dir_var.set(os.path.normpath(path))
@@ -1258,7 +1294,7 @@ class OptionsMixin:
                         window_opacity=window_opacity, force_clone=force_clone)
             password_stored = relay_secret.save_password(target_path, remote.password)
         except Exception as exc:
-            self._set_options_status(f"Save failed: {exc}", error=True)
+            self._set_options_status(tr("Save failed: {error}").format(error=exc), error=True)
             self._error(f"cannot save the settings: {exc}")
             return False
         # Publish to memory as well: on Close, _fill_fields_from_memory would
@@ -1278,22 +1314,24 @@ class OptionsMixin:
         if remote.password and relay_secret.is_available():
             if password_stored:
                 self._set_options_status(
-                    f"Saved to {self.config_path} (password encrypted for this Windows user)")
+                    tr("Saved to {path} (password encrypted for this Windows user)").format(
+                        path=self.config_path))
                 self._append(
                     f"[gui] settings saved; password encrypted with DPAPI: {self.config_path}\n")
-                self.status_var.set("settings saved; password stored encrypted for this user")
+                self.status_var.set(tr("settings saved; password stored encrypted for this user"))
             else:
                 self._set_options_status(
-                    f"Saved to {self.config_path}, but the password could not be stored",
+                    tr("Saved to {path}, but the password could not be stored").format(
+                        path=self.config_path),
                     error=True)
                 self._append(
                     f"[gui] settings saved, but the encrypted password could not be written: "
                     f"{relay_secret.secret_path(self.config_path)}\n")
-                self.status_var.set("settings saved; password not stored")
+                self.status_var.set(tr("settings saved; password not stored"))
         else:
-            self._set_options_status(f"Saved to {self.config_path}")
+            self._set_options_status(tr("Saved to {path}").format(path=self.config_path))
             self._append(f"[gui] settings saved (password not stored): {self.config_path}\n")
-            self.status_var.set("settings saved; the password is not written to disk")
+            self.status_var.set(tr("settings saved; the password is not written to disk"))
         return True
 
     def _save_and_close(self) -> None:
@@ -1310,7 +1348,8 @@ class OptionsMixin:
             # The Options dialog covers the terminal, so the log alone would
             # read as "the click did nothing": say it in a popup as well.
             self._error(f"invalid settings: {exc}")
-            self._popup("Test connection failed", f"Invalid settings: {exc}", error=True)
+            self._popup(tr("Test connection failed"),
+                        tr("Invalid settings: {error}").format(error=exc), error=True)
             return
         target = f"{remote.user}@{remote.host}:{remote.port}"
         cache_dir = self.git.cache_dir
@@ -1324,8 +1363,9 @@ class OptionsMixin:
                                "(enter the password or set GIT_RELAY_PASSWORD)")
                 raise RelayError(reason)
 
-        self._start_task("Test connection", action, "connection check passed",
-                         notify=True, success_message=f"Connected to {target}")
+        self._start_task(tr("Test connection"), action, tr("connection check passed"),
+                         notify=True,
+                         success_message=tr("Connected to {target}").format(target=target))
 
     def _load_config_from(self, path_text: str) -> bool:
         """Switch to another config file, reporting failures in the terminal."""

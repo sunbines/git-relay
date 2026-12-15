@@ -9,7 +9,8 @@ ROOT = Path(SPECPATH).resolve().parent
 SRC = ROOT / "src"
 
 hiddenimports = ["git_relay_gui", "git_relay_gui_common",
-                 "git_relay_gui_options", "git_relay", "relay_secret"]
+                 "git_relay_gui_options", "git_relay_i18n", "git_relay",
+                 "relay_secret"]
 metadata_data = run_path(str(ROOT / "packaging" / "build_metadata.py"))["metadata_data"]
 datas = [metadata_data(ROOT, Path(workpath))]
 

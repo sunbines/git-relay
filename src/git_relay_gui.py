@@ -79,6 +79,7 @@ from git_relay_gui_common import (
     default_config_path,
 )
 from git_relay_gui_options import OptionsMixin
+from git_relay_i18n import tr
 from win_cpu import windows_cpu_summary
 
 
@@ -549,7 +550,7 @@ class RelayGUI(OptionsMixin, DialogMixin):
         message = f"{exc_type.__name__}: {exc_value}"
         try:
             self._append(f"[git-relay] error: internal error: {message}\n")
-            self.status_var.set("failed")
+            self.status_var.set(tr("failed"))
         except tk.TclError:
             pass
 
@@ -581,7 +582,7 @@ class RelayGUI(OptionsMixin, DialogMixin):
     def _refuse_busy(self) -> None:
         """Tell the user a task is still running, in the log and the status bar."""
         self._append("[git-relay] warning: a task is still running, wait for it to finish (Ctrl+C interrupts)\n")
-        self.status_var.set("task running · Ctrl+C to interrupt")
+        self.status_var.set(tr("task running · Ctrl+C to interrupt"))
 
     # ---------- Fonts and state variables ----------
     def _setup_fonts(self) -> None:
@@ -623,7 +624,7 @@ class RelayGUI(OptionsMixin, DialogMixin):
         self.window_rows_var = tk.StringVar(value=str(self.window_rows))
         self.right_click_copy_paste_var = tk.BooleanVar(value=self.right_click_copy_paste)
         self.force_clone_var = tk.BooleanVar(value=self.force_clone)
-        self.status_var = tk.StringVar(value="ready")
+        self.status_var = tk.StringVar(value=tr("ready"))
         self.cmd_var = tk.StringVar()
         self.history: list[str] = []
         self.history_pos = 0
@@ -739,7 +740,7 @@ class RelayGUI(OptionsMixin, DialogMixin):
             font=self.mono_small, bd=0, highlightthickness=0, padx=0)
         self.status_label.pack(side="left")
         self.status_hint_label = tk.Label(
-            status, text="Ctrl+O: Options  ·  Title bar right-click: Menu",
+            status, text=tr("Ctrl+O: Options  ·  Title bar right-click: Menu"),
             bg=BG, fg=DIM, font=self.mono_small)
         self.status_hint_label.pack(side="right")
 
@@ -750,32 +751,34 @@ class RelayGUI(OptionsMixin, DialogMixin):
         # The accelerator strings are display only: _bind_shortcuts below does
         # the actual key handling, so the menu can stay short and readable.
         self.menu = tk.Menu(self.root, tearoff=0)
-        self.menu.add_command(label="Options...", command=self._show_options,
-                              accelerator="Ctrl+O")
-        self.menu.add_separator()
-        self.menu.add_command(label="Test connection",
-                              command=self._test_connection,
-                              accelerator="Ctrl+T")
-        self.menu.add_command(label="Fetch",
-                              command=lambda: self._start_sync("fetch"),
-                              accelerator="Ctrl+F")
-        self.menu.add_command(label="Pull",
-                              command=lambda: self._start_sync("pull"),
-                              accelerator="Ctrl+Shift+P")
-        self.menu.add_command(label="Push",
-                              command=lambda: self._start_sync("push"),
-                              accelerator="Ctrl+Shift+U")
-        self.menu.add_separator()
-        self.menu.add_command(label="Copy", command=self._copy_selection,
-                              accelerator="Ctrl+C")
-        self.menu.add_command(label="Cancel task", command=self._cancel_active_task)
-        self.menu.add_command(label="Paste", command=self._paste_clipboard,
-                              accelerator="Ctrl+Shift+V")
-        self.menu.add_command(label="Clear", command=self._clear_log,
-                              accelerator="Ctrl+L")
-        self.menu.add_separator()
-        self.menu.add_command(label="Exit", command=self._on_close,
-                              accelerator="Ctrl+Q")
+        # Labels follow the language chosen in the installer, so the entries
+        # that grey out while a task runs are remembered by index, never by
+        # their wording.
+        self._menu_task_entries: list[int] = []
+        entries = (
+            (tr("Options..."), self._show_options, "Ctrl+O", False),
+            None,
+            (tr("Test connection"), self._test_connection, "Ctrl+T", True),
+            (tr("Fetch"), lambda: self._start_sync("fetch"), "Ctrl+F", True),
+            (tr("Pull"), lambda: self._start_sync("pull"), "Ctrl+Shift+P", True),
+            (tr("Push"), lambda: self._start_sync("push"), "Ctrl+Shift+U", True),
+            None,
+            (tr("Copy"), self._copy_selection, "Ctrl+C", False),
+            (tr("Cancel task"), self._cancel_active_task, "", False),
+            (tr("Paste"), self._paste_clipboard, "Ctrl+Shift+V", False),
+            (tr("Clear"), self._clear_log, "Ctrl+L", False),
+            None,
+            (tr("Exit"), self._on_close, "Ctrl+Q", False),
+        )
+        for entry in entries:
+            if entry is None:
+                self.menu.add_separator()
+                continue
+            label, command, accelerator, task = entry
+            self.menu.add_command(label=label, command=command,
+                                  accelerator=accelerator)
+            if task:
+                self._menu_task_entries.append(self.menu.index("end"))
 
         self.root.bind("<Button-3>", self._popup_menu)
         for widget in (self.log_text, self.cmd_bar, self.prompt_label,
@@ -896,9 +899,9 @@ class RelayGUI(OptionsMixin, DialogMixin):
     def _show_menu(self, x: int, y: int) -> None:
         """Show the context menu, greying out task actions while a task runs."""
         state = "disabled" if self.running else "normal"
-        for label in ("Test connection", "Fetch", "Pull", "Push"):
+        for index in self._menu_task_entries:
             try:
-                self.menu.entryconfigure(label, state=state)
+                self.menu.entryconfigure(index, state=state)
             except tk.TclError:
                 pass
         try:
@@ -1291,7 +1294,7 @@ class RelayGUI(OptionsMixin, DialogMixin):
         self.shell_pending = ""
         self.shell_progress = ""
         self.status_tick = 0.0
-        self.status_var.set(f"shell: {command[:40]}")
+        self.status_var.set(tr("shell: {command}").format(command=command[:40]))
         self._refresh_prompt()
         argv = _shell_argv(self.shell_kind, self.shell_exe, command)
         kwargs = dict(
@@ -1402,7 +1405,8 @@ class RelayGUI(OptionsMixin, DialogMixin):
         if self.shell_progress:
             self.status_var.set(f"{self.shell_progress}  ·  {elapsed}s")
         else:
-            self.status_var.set(f"running {elapsed}s  ·  {self.shell_command[:48]}")
+            self.status_var.set(tr("running {seconds}s  ·  {command}").format(
+                seconds=elapsed, command=self.shell_command[:48]))
 
     def _poll_shell(self) -> None:
         """Drain shell output on the Tk event loop and detect completion."""
@@ -1413,7 +1417,7 @@ class RelayGUI(OptionsMixin, DialogMixin):
             # flags set and every later command silently refused.
             self._append(
                 f"[git-relay] error: output handling failed: {type(exc).__name__}: {exc}\n")
-            self.status_var.set("failed")
+            self.status_var.set(tr("failed"))
             self._finish_run_state()
 
     def _finish_run_state(self) -> None:
@@ -1471,10 +1475,10 @@ class RelayGUI(OptionsMixin, DialogMixin):
                 self._set_buttons(True)
                 ok = not failed and payload in (0, None)
                 self.status_var.set(
-                    self._pending_success if ok else "cancelled" if payload == 130 else "failed")
+                    self._pending_success if ok else tr("cancelled") if payload == 130 else tr("failed"))
                 self._refresh_prompt()
             elif not self.running:
-                self.status_var.set("ready")
+                self.status_var.set(tr("ready"))
         else:
             now = time.monotonic()
             if now - self.status_tick >= 1.0:
@@ -1702,7 +1706,7 @@ class RelayGUI(OptionsMixin, DialogMixin):
         """Put text on the clipboard and report its length in the status bar."""
         self.root.clipboard_clear()
         self.root.clipboard_append(text)
-        self.status_var.set(f"copied {len(text)} chars")
+        self.status_var.set(tr("copied {count} chars").format(count=len(text)))
 
     def _selected_text(self) -> str:
         """Read the selected characters from the terminal output or input."""
@@ -1720,7 +1724,7 @@ class RelayGUI(OptionsMixin, DialogMixin):
         """Copy the selection, or the whole input line when nothing is selected."""
         text = self._selected_text() or self.cmd_var.get()
         if not text:
-            self.status_var.set("nothing to copy")
+            self.status_var.set(tr("nothing to copy"))
             return
         self._copy_text(text)
 
@@ -1754,12 +1758,12 @@ class RelayGUI(OptionsMixin, DialogMixin):
             self.prompt_hint = ""
             self.cmd_var.set("")
             self._refresh_prompt()
-            self.status_var.set("interrupted")
+            self.status_var.set(tr("interrupted"))
         elif self._cancel_active_task():
             pass
         elif self._interrupt_shell():
             self._append("^C\n")
-            self.status_var.set("interrupted")
+            self.status_var.set(tr("interrupted"))
         elif not self._prompt_busy:
             # Nothing selected and nothing running: behave like ^C on an empty prompt.
             self._append(f"{self.prompt_var.get()} {self.cmd_var.get()}^C\n")
@@ -1770,7 +1774,7 @@ class RelayGUI(OptionsMixin, DialogMixin):
         if not self.running or self._task_cancel is None:
             return False
         self._task_cancel.set()
-        self.status_var.set("cancelling task…")
+        self.status_var.set(tr("cancelling task…"))
         return True
 
     def _paste_clipboard(self) -> None:
@@ -1887,7 +1891,7 @@ class RelayGUI(OptionsMixin, DialogMixin):
     def _error(self, message: str) -> None:
         """Log an error line and flag the status bar as failed."""
         self._append(f"[git-relay] error: {message}\n")
-        self.status_var.set("failed")
+        self.status_var.set(tr("failed"))
         relay_history.set_result("failed")
 
     # ---------- git-relay command ----------
@@ -2015,7 +2019,7 @@ class RelayGUI(OptionsMixin, DialogMixin):
             else:
                 def action():
                     print(manage_cache(remote, self.verbose, cache_dir, args.action, args.older_than, args.dry_run))
-            self._start_relay(sub, action, f"{sub} done")
+            self._start_relay(sub, action, tr("{command} done").format(command=sub))
         elif sub == "fetch-all":
             if tail not in ([], ["--dry-run"]):
                 self._error("usage: git-relay fetch-all [--dry-run]")
@@ -2102,19 +2106,20 @@ class RelayGUI(OptionsMixin, DialogMixin):
         elif select_branch:
             def choose(branches: list[str]) -> None:
                 self._show_branch_picker(branches, begin)
-            self._start_task("List branches", lambda: list_branches(remote, url, self.verbose, options.remote_git),
-                             "branches loaded", on_done=choose)
+            self._start_task(tr("List branches"), lambda: list_branches(remote, url, self.verbose, options.remote_git),
+                             tr("branches loaded"), on_done=choose)
         else:
             self._ask(f"{BRANCH_PROMPT}:", begin)
 
     def _show_branch_picker(self, branches: list[str], begin) -> None:
         win = tk.Toplevel(self.root)
-        win.title("Choose branch")
+        win.title(tr("Choose branch"))
         win.transient(self.root)
         win.resizable(False, False)
         frame = ttk.Frame(win, padding=12)
         frame.grid(sticky="nsew")
-        choices = ttk.Combobox(frame, values=("(Default branch)", *branches), state="readonly", width=36)
+        choices = ttk.Combobox(frame, values=(tr("(Default branch)"), *branches),
+                               state="readonly", width=36)
         choices.current(0)
         choices.grid(row=0, column=0, columnspan=2, sticky="ew", pady=(0, 12))
         selected = None
@@ -2134,7 +2139,7 @@ class RelayGUI(OptionsMixin, DialogMixin):
         win.wait_window()
         if selected is None:
             relay_history.set_result("cancelled")
-            self.status_var.set("cancelled")
+            self.status_var.set(tr("cancelled"))
         else:
             begin(selected)
 
@@ -2156,7 +2161,7 @@ class RelayGUI(OptionsMixin, DialogMixin):
             lambda: clone(url, dest, remote, options, self.verbose,
                           dry_run=dry_run, force=force, safe_replace=safe_replace,
                           working_dir=working_dir, cache_dir=cache_dir),
-            f"clone done: {dest}")
+            tr("clone done: {dest}").format(dest=dest))
 
     def _relay_submodules(self, argv: list[str]) -> None:
         """Run `git-relay submodules [dest] [--jobs N] [--dry-run]`."""
@@ -2190,7 +2195,7 @@ class RelayGUI(OptionsMixin, DialogMixin):
             f"submodules {dest}",
             lambda: fetch_submodules(dest, remote, options, self.verbose,
                                      dry_run),
-            f"submodules done: {dest}")
+            tr("submodules done: {dest}").format(dest=dest))
 
     def _relay_sync(self, kind: str, argv: list[str]) -> None:
         """Run `git-relay fetch|pull|push [dest]` with the CLI's flags."""
@@ -2231,7 +2236,7 @@ class RelayGUI(OptionsMixin, DialogMixin):
             lambda: func(dest, remote, options, git, branch=branch,
                          name=name, mode=mode, verbose=self.verbose,
                          dry_run=dry_run),
-            f"{names[kind]} done: {dest}")
+            tr("{action} done: {dest}").format(action=names[kind], dest=dest))
 
     def _sync_dest(self, text: str, git: GitOptions) -> Path | None:
         """Prefer the explicit destination, then the configured sync repository."""
@@ -2338,7 +2343,7 @@ class RelayGUI(OptionsMixin, DialogMixin):
             return False
         self._start_relay("fetch-all", lambda: fetch_all(paths, remote, options, git,
                                                         verbose=self.verbose, dry_run=dry_run),
-                          "batch fetch done")
+                          tr("batch fetch done"))
         return True
 
     def _start_configured_sync(self, kind: str) -> None:
@@ -2362,7 +2367,8 @@ class RelayGUI(OptionsMixin, DialogMixin):
             func(dest, remote, options, git, branch=branch,
                  verbose=self.verbose, dry_run=False)
 
-        self._start_task(names[kind], action, f"{names[kind]} done: {dest}")
+        self._start_task(names[kind], action,
+                         tr("{action} done: {dest}").format(action=names[kind], dest=dest))
 
     def _start_task(self, name: str, action, success_status: str,
                     notify: bool = False, success_message: str = "", *, on_done=None) -> None:
@@ -2384,7 +2390,7 @@ class RelayGUI(OptionsMixin, DialogMixin):
         self._task_output = []
         self._success_message = success_message
         self._set_buttons(False)
-        self.status_var.set(f"{name} running...")
+        self.status_var.set(tr("{name} running...").format(name=name))
         self._refresh_prompt()
         self._append(f"\n=== {name} ===\n")
         self.log_queue = queue.Queue()
@@ -2441,7 +2447,7 @@ class RelayGUI(OptionsMixin, DialogMixin):
         self.shell_pending = ""
         self.shell_progress = ""
         self.status_tick = time.monotonic()
-        self.status_var.set(f"{name} running...")
+        self.status_var.set(tr("{name} running...").format(name=name))
         self._refresh_prompt()
         self._append(f"\n=== {name} ===\n")
         writer = StatusWriter(self.shell_queue)
@@ -2485,7 +2491,7 @@ class RelayGUI(OptionsMixin, DialogMixin):
         except Exception as exc:
             self._append(
                 f"[git-relay] error: task output failed: {type(exc).__name__}: {exc}\n")
-            self.status_var.set("failed")
+            self.status_var.set(tr("failed"))
             self._finish_run_state()
 
     def _drain_log(self) -> None:
@@ -2505,7 +2511,7 @@ class RelayGUI(OptionsMixin, DialogMixin):
                     self._error(self._result_message)
                 elif kind == "cancelled":
                     self._notify_result = False
-                    self.status_var.set("cancelled")
+                    self.status_var.set(tr("cancelled"))
                 elif kind == "continue":
                     continuation = payload
                     self.status_var.set(self._pending_success)
@@ -2537,16 +2543,16 @@ class RelayGUI(OptionsMixin, DialogMixin):
     def _announce_result(self) -> None:
         """Pop up how the notified task ended, with its last output lines."""
         if self._task_failed:
-            title = f"{self._task_name} failed"
+            title = tr("{name} failed").format(name=self._task_name)
             message = self._result_message
         else:
-            title = f"{self._task_name} succeeded"
+            title = tr("{name} succeeded").format(name=self._task_name)
             message = self._success_message
         lines = [line.rstrip() for line in "".join(self._task_output).splitlines()
                  if line.strip()]
         if lines:
             message += "\n\n" + "\n".join(lines[-15:])
-        self._popup(title, message or "Task finished", error=self._task_failed)
+        self._popup(title, message or tr("Task finished"), error=self._task_failed)
 
     def _set_buttons(self, enabled: bool) -> None:
         """Enable or disable the task buttons while a job runs."""
@@ -2564,7 +2570,7 @@ class RelayGUI(OptionsMixin, DialogMixin):
         if self.running and not self._closing_confirmed:
             # A second close during the same task exits without asking again.
             self._closing_confirmed = True
-            self.status_var.set("task still running; close again to force exit")
+            self.status_var.set(tr("task still running; close again to force exit"))
             self._append("\n[git-relay] warning: a task is still running; closing again will exit.\n")
             return
         self._cancel_prompt_countdown()

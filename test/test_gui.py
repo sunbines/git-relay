@@ -240,7 +240,7 @@ class GuiHelpersTests(TempCase):
         self.addCleanup(_destroy_root, root)
         root.withdraw()
         gui = gui_module.RelayGUI(root, self.root / "missing.toml", start_dir=self.root)
-        gui._select_options_page(4)
+        gui._select_options_page(common.OPTIONS_PAGES.index("Traffic"))
         self.assertEqual(gui.traffic_status.cget("text"), "No relay traffic recorded yet.")
         gui._clear_log()
         gui._run_command()
@@ -285,9 +285,13 @@ class GuiHelpersTests(TempCase):
         for hint in gui._option_hints:
             self.assertLessEqual(int(hint.cget("wraplength")), viewport.winfo_width())
 
-        # Force a short window so the form must scroll vertically; the footer
-        # stays put and horizontal scrolling is still unnecessary.
+        # Force a short window on the tallest page so the form must scroll
+        # vertically; the footer stays put and horizontal scrolling is still
+        # unnecessary. Lift the minimum temporarily: at high DPI scaling it is
+        # taller than the Traffic form.
+        gui._select_options_page(common.OPTIONS_PAGES.index("Traffic"))
         min_width, min_height = win.minsize()
+        win.minsize(1, 1)
         win.geometry(f"{size[0]}x300")
         root.update()
         self.assertLess(viewport.yview()[1], 1.0)
@@ -298,7 +302,10 @@ class GuiHelpersTests(TempCase):
         self.assertGreater(viewport.yview()[0], 0.0)
         self.assertEqual(gui.save_button.winfo_rooty(), footer_y)
 
-        gui._select_options_page(2)
+        # Back at the real minimum height a compact page fits without scrolling.
+        win.minsize(min_width, min_height)
+        gui._select_options_page(common.OPTIONS_PAGES.index("Appearance"))
+        win.geometry(f"{size[0]}x{min_height}")
         root.update()
         self.assertFalse(gui.options_pages["Connection"].winfo_ismapped())
         self.assertEqual(viewport.yview(), (0.0, 1.0))
@@ -306,6 +313,25 @@ class GuiHelpersTests(TempCase):
         # Compact portrait-ish column rather than a stretched panel.
         self.assertLess(size[0], size[1] * 1.6)
         self.assertEqual(min_width, win.minsize()[0])
+
+    @unittest.skipUnless(os.name == "nt", "Requires a native Windows desktop")
+    def test_directories_page_holds_the_clone_and_sync_sections(self):
+        try:
+            root = tk.Tk()
+        except tk.TclError as exc:
+            self.skipTest(str(exc))
+        self.addCleanup(_destroy_root, root)
+        gui = gui_module.RelayGUI(root, self.root / "missing.toml", start_dir=self.root)
+
+        def sections(name):
+            return [child.cget("text") for child in gui.options_pages[name].winfo_children()]
+
+        self.assertEqual(sections("Directories"),
+                         ["Download directory", "Sync repository"])
+        self.assertEqual(sections("Connection"), ["Remote"])
+        navigation = list(common.OPTIONS_PAGES)
+        self.assertEqual(navigation.index("Directories"), navigation.index("Connection") + 1)
+        self.assertEqual(len(gui.options_nav_rows), len(navigation))
 
     @unittest.skipUnless(os.name == "nt", "Requires a native Windows desktop")
     def test_options_fit_high_dpi_without_horizontal_clipping(self):
@@ -341,7 +367,7 @@ class GuiHelpersTests(TempCase):
         relay_traffic.record("relay.example", 53 << 20, 54 << 20)
         relay_traffic.record("other.example", 2 << 20, 1 << 20)
         gui = gui_module.RelayGUI(root, config, start_dir=self.root)
-        gui._select_options_page(4)
+        gui._select_options_page(common.OPTIONS_PAGES.index("Traffic"))
         self.assertEqual((gui.traffic_budget_var.get(), gui.traffic_budget_unit_var.get()), ("50", "GiB"))
         self.assertEqual(int(gui.traffic_table.cget("height")), 2)
         _, alternate = gui.traffic_table.get_children()
@@ -369,7 +395,7 @@ class GuiHelpersTests(TempCase):
             self.skipTest(str(exc))
         self.addCleanup(_destroy_root, root)
         gui = gui_module.RelayGUI(root, self.root / "missing.toml", start_dir=self.root)
-        gui._select_options_page(4)
+        gui._select_options_page(common.OPTIONS_PAGES.index("Traffic"))
         gui._show_options()
         gui.traffic_to.set("2024-02-28")
 
