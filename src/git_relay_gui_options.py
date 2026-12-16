@@ -49,11 +49,19 @@ from git_relay_gui_common import (
     MIN_WINDOW_OPACITY,
     OPTIONS_PAGES,
     PROMPT_COLORS,
+    _mono,
     _msys_to_windows,
     _read_ui_settings,
     save_config,
 )
 from git_relay_i18n import month_name, tr, weekday_abbr
+from git_relay_theme import (
+    DEFAULT_THEME,
+    normalize_theme,
+    theme_label,
+    theme_palette,
+    theme_slugs,
+)
 
 
 _BUDGET_UNITS = {unit: 1024 ** power for power, unit in enumerate(("B", "KiB", "MiB", "GiB", "TiB"))}
@@ -434,8 +442,28 @@ class OptionsMixin:
                          "Leave empty to use the current session's repository.", 1)
 
     def _build_options_appearance(self, page: ttk.Frame) -> None:
-        """Build the prompt colour and mouse settings."""
-        look = self._section(page, 0, "Prompt color")
+        """Build the terminal theme, prompt colour and mouse settings."""
+        themes = self._section(page, 0, "Terminal theme")
+        self._label(themes, "Theme").grid(
+            row=0, column=0, sticky="w", padx=(0, 10), pady=4)
+        self.theme_var = tk.StringVar(value=tr(theme_label(self.theme)))
+        self.theme_box = ttk.Combobox(
+            themes, textvariable=self.theme_var, state="readonly", width=22,
+            values=[tr(theme_label(slug)) for slug in theme_slugs()])
+        self.theme_box.grid(row=0, column=1, columnspan=3, sticky="w", pady=4)
+        self.theme_box.bind("<<ComboboxSelected>>", self._pick_theme)
+        self.theme_preview = tk.Canvas(
+            themes, width=360, height=62, bd=0, highlightthickness=1,
+            takefocus=0)
+        self.theme_preview.grid(row=1, column=0, columnspan=4, sticky="w",
+                                pady=(4, 6))
+        self._hint(themes, "Popular palettes: One Dark, Dracula, Nord, Solarized, "
+                           "Gruvbox, Monokai, Tokyo Night and GitHub Light.\n"
+                           "Terminal background, text, status bar and scrollbars "
+                           "change together.", 2)
+        self._draw_theme_preview()
+
+        look = self._section(page, 1, "Prompt color")
         self._label(look, "Prompt color").grid(
             row=0, column=0, sticky="w", padx=(0, 10), pady=4)
         self.prompt_color_box = ttk.Combobox(
@@ -450,9 +478,9 @@ class OptionsMixin:
             look, text="    ", bg=self.prompt_color, relief="solid", bd=1)
         self.prompt_color_swatch.grid(
             row=0, column=2, sticky="w", padx=(10, 0), pady=4)
-        self._hint(look, "Changes the prompt line, its echo lines and the caret.\n"
-                          "The rest of the terminal keeps the mintty colours.", 1)
-        mouse = self._section(page, 1, "Mouse")
+        self._hint(look, "Overrides the prompt colour of the selected theme.\n"
+                          "Affects the prompt line, its echo lines and the caret.", 1)
+        mouse = self._section(page, 2, "Mouse")
         self._check(mouse, "Right-click to copy or paste", self.right_click_copy_paste_var).grid(
             row=0, column=0, sticky="w", pady=4)
         self._hint(mouse, "Copies the selection or pastes at the cursor.\n"
@@ -1104,6 +1132,7 @@ class OptionsMixin:
         self.repo_dir_var.set(self.git.repo_dir)
         self.repo_list.delete("1.0", "end")
         self.repo_list.insert("1.0", "\n".join(self.git.repositories))
+        self._apply_theme(self.config_theme)
         self._apply_prompt_color(self.config_prompt_color)
         self._apply_font_size(self.config_font_size)
         self._apply_window_size(self.config_window_cols,
@@ -1135,6 +1164,111 @@ class OptionsMixin:
                 return f"{tr(name)} {value}"
         return f"{tr(CUSTOM_COLOR_LABEL)} {color}"
 
+    def _apply_theme(self, theme: str, adopt_prompt: bool = False) -> None:
+        """Repaint the terminal with a built-in palette, keeping prompt choice."""
+        slug = normalize_theme(theme)
+        palette = theme_palette(slug)
+        self.theme = slug
+        self._theme = palette
+        try:
+            self.theme_var.set(tr(theme_label(slug)))
+        except (AttributeError, tk.TclError):
+            pass
+        bg, fg = palette["bg"], palette["fg"]
+        settings = (
+            ("root", {"bg": bg}),
+            ("outer_frame", {"bg": bg}),
+            ("log_wrap", {"bg": bg}),
+            ("log_text", {"bg": bg, "fg": fg,
+                          "selectbackground": palette["selection_bg"],
+                          "selectforeground": palette["selection_fg"]}),
+            ("log_scrollbar", {"bg": palette["scrollbar_bg"],
+                               "troughcolor": palette["scrollbar_trough"],
+                               "activebackground": palette["scrollbar_active"]}),
+            ("log_hscrollbar", {"bg": palette["scrollbar_bg"],
+                                "troughcolor": palette["scrollbar_trough"],
+                                "activebackground": palette["scrollbar_active"]}),
+            ("cmd_bar", {"bg": bg}),
+            ("prompt_label", {"bg": bg}),
+            ("cmd_entry", {"bg": bg, "fg": fg,
+                           "selectbackground": palette["selection_bg"],
+                           "selectforeground": palette["selection_fg"]}),
+            ("status_bar", {"bg": bg}),
+            ("status_label", {"bg": bg, "fg": fg}),
+            ("status_hint_label", {"bg": bg, "fg": palette["dim"]}),
+        )
+        for name, options in settings:
+            widget = getattr(self, name, None)
+            if widget is None:
+                continue
+            try:
+                widget.configure(**options)
+            except tk.TclError:
+                pass
+        try:
+            for name, color in (
+                ("info", fg), ("dim", palette["dim"]),
+                ("accent", palette["accent"]), ("ok", palette["ok"]),
+                ("warn", palette["warn"]), ("error", palette["error"]),
+                ("banner", palette["banner"]),
+            ):
+                self.log_text.tag_configure(name, foreground=color)
+        except (AttributeError, tk.TclError):
+            pass
+        if adopt_prompt:
+            self._apply_prompt_color(palette["prompt"])
+        self._draw_theme_preview()
+
+    def _pick_theme(self, event=None) -> None:
+        """Apply the theme picked in the Appearance page straight away."""
+        choice = self.theme_var.get()
+        slug = next((slug for slug in theme_slugs()
+                     if tr(theme_label(slug)) == choice), DEFAULT_THEME)
+        self._apply_theme(slug, adopt_prompt=True)
+
+    def _draw_theme_preview(self) -> None:
+        """Paint a small terminal preview in the selected theme's palette."""
+        canvas = getattr(self, "theme_preview", None)
+        if canvas is None:
+            return
+        palette = getattr(self, "_theme", None) or theme_palette(DEFAULT_THEME)
+        font = getattr(self, "_theme_preview_font", None)
+        if font is None:
+            self._theme_preview_font = font = tkfont.Font(font=_mono(9))
+        lines = (
+            (("user@host ~$ ", "prompt"), ("git fetch origin", "fg")),
+            (("[git-relay] ", "accent"), ("done", "ok"),
+             ("  warning", "warn"), ("  fatal: error", "error")),
+            (("git-relay ", "banner"), ("clone: receiving objects", "fg")),
+        )
+        line_height = font.metrics("linespace")
+        widest = max(font.measure("".join(text for text, _key in parts))
+                     for parts in lines)
+        # Size the strip from the scaled font so high-DPI displays keep the
+        # sample text in view instead of clipping it.
+        width = max(360, widest + 24)
+        height = len(lines) * line_height + 8
+        try:
+            canvas.configure(bg=palette["bg"], width=width, height=height,
+                             highlightbackground=palette["scrollbar_active"])
+            canvas.delete("all")
+        except tk.TclError:
+            return
+
+        def write(y: int, parts: tuple[tuple[str, str], ...]) -> None:
+            x = 10
+            for text, key in parts:
+                item = canvas.create_text(
+                    x, y, text=text, anchor="w", font=font,
+                    fill=self.prompt_color if key == "prompt" else palette[key])
+                right = canvas.bbox(item)
+                x = (right[2] if right else x) + 2
+
+        y = 4 + line_height // 2
+        for parts in lines:
+            write(y, parts)
+            y += line_height
+
     def _apply_prompt_color(self, color: str) -> None:
         """Paint the prompt line, its log tag and the caret in one colour."""
         self.prompt_color = color
@@ -1150,11 +1284,23 @@ class OptionsMixin:
                     widget.configure(bg=color)
             except tk.TclError:
                 pass
+        for name, options in (
+            ("cmd_entry", {"insertbackground": color}),
+            ("log_text", {"insertbackground": color}),
+            ("output_cursor", {"bg": color}),
+        ):
+            widget = getattr(self, name, None)
+            if widget is None:
+                continue
+            try:
+                widget.configure(**options)
+            except tk.TclError:
+                pass
         try:
-            self.cmd_entry.configure(insertbackground=color)
             self.log_text.tag_configure("prompt", foreground=color)
-        except tk.TclError:
+        except (AttributeError, tk.TclError):
             pass
+        self._draw_theme_preview()
 
     def _apply_font_size(self, size: int) -> None:
         """Rebuild the terminal fonts at size and repaint every widget using them."""
@@ -1392,7 +1538,8 @@ class OptionsMixin:
                         self.prompt_color, self.font_size,
                         self.window_cols, self.window_rows,
                         right_click_copy_paste=right_click_copy_paste,
-                        window_opacity=window_opacity, force_clone=force_clone)
+                        window_opacity=window_opacity, force_clone=force_clone,
+                        theme=self.theme)
             password_stored = relay_secret.save_password(target_path, remote.password)
         except Exception as exc:
             self._set_options_status(tr("Save failed: {error}").format(error=exc), error=True)
@@ -1402,6 +1549,7 @@ class OptionsMixin:
         # otherwise write the old values back and the edit would look unsaved.
         self.remote, self.options, self.git = remote, options, git
         self.config_prompt_color = self.prompt_color
+        self.config_theme = self.theme
         self.config_font_size = self.font_size
         self.config_window_cols = self.window_cols
         self.config_window_rows = self.window_rows
@@ -1482,6 +1630,7 @@ class OptionsMixin:
         self.config_path = path
         ui_settings = _read_ui_settings(path)
         self.config_prompt_color = ui_settings["color"]
+        self.config_theme = ui_settings["theme"]
         self.config_font_size = ui_settings["font_size"]
         self.config_window_cols = ui_settings["cols"]
         self.config_window_rows = ui_settings["rows"]

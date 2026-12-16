@@ -30,6 +30,9 @@ download_dir = "/root"        # 默认下载目录：未指定 DEST 时克隆到
 
 [ui]
 # 仅 Windows 图形界面使用，也可以直接在 Options 里设置：
+# theme = "mintty"           # 终端主题（Appearance 页）：mintty / one-dark /
+#                            # dracula / nord / solarized-dark / solarized-light /
+#                            # gruvbox-dark / monokai / tokyo-night / github-light
 # prompt_color = "#00BF00"   # 提示符颜色（Appearance 页）
 # font_size = 11             # 终端字号 8-20（Text 页）
 # columns = 0                # 终端列数，0 表示自动（Window 页）

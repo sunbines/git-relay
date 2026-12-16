@@ -31,6 +31,7 @@ from relay_common import (
     Remote,
 )
 from git_relay_i18n import tr
+from git_relay_theme import DEFAULT_THEME, normalize_theme, theme_palette
 from toml_parse import parse_toml
 
 
@@ -161,7 +162,8 @@ def _read_ui_settings(path: Path) -> dict:
     settings = {"color": GREEN, "font_size": DEFAULT_FONT_SIZE,
                 "cols": 0, "rows": 0, "right_click_copy_paste": False,
                 "force_clone": False,
-                "window_opacity": DEFAULT_WINDOW_OPACITY}
+                "window_opacity": DEFAULT_WINDOW_OPACITY,
+                "theme": DEFAULT_THEME}
     try:
         data = parse_toml(path.read_text(encoding="utf-8"))
     except Exception:
@@ -170,12 +172,16 @@ def _read_ui_settings(path: Path) -> dict:
     ui = data.get("ui") or {}
     settings["right_click_copy_paste"] = ui.get("right_click_copy_paste") is True
     settings["force_clone"] = ui.get("force_clone") is True
+    settings["theme"] = normalize_theme(ui.get("theme", DEFAULT_THEME))
     opacity = ui.get("window_opacity")
     if type(opacity) is int and MIN_WINDOW_OPACITY <= opacity <= DEFAULT_WINDOW_OPACITY:
         settings["window_opacity"] = opacity
     color = str(ui.get("prompt_color", "")).strip()
     if re.fullmatch(r"#[0-9A-Fa-f]{6}", color):
         settings["color"] = color
+    elif "prompt_color" not in ui:
+        # A theme chosen without a prompt override gets its suggested prompt.
+        settings["color"] = theme_palette(settings["theme"])["prompt"]
     try:
         size = int(ui.get("font_size", DEFAULT_FONT_SIZE))
         if MIN_FONT_SIZE <= size <= MAX_FONT_SIZE:
@@ -199,7 +205,8 @@ def save_config(path: Path, remote: Remote, options: CloneOptions,
                 font_size: int = DEFAULT_FONT_SIZE, cols: int = 0,
                 rows: int = 0, *, right_click_copy_paste: bool = False,
                 window_opacity: int = DEFAULT_WINDOW_OPACITY,
-                force_clone: bool = False) -> None:
+                force_clone: bool = False,
+                theme: str = DEFAULT_THEME) -> None:
     """Persist the config file without ever writing the password to disk."""
     lines = [
         "# git-relay 配置（由图形界面保存，不包含明文密码）",
@@ -241,6 +248,7 @@ def save_config(path: Path, remote: Remote, options: CloneOptions,
         f"right_click_copy_paste = {str(right_click_copy_paste).lower()}",
         f"window_opacity = {window_opacity}",
         f"force_clone = {str(force_clone).lower()}",
+        f"theme = {_toml_string(normalize_theme(theme))}",
         "",
     ]
     path.parent.mkdir(parents=True, exist_ok=True)

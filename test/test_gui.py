@@ -9,6 +9,8 @@ from unittest.mock import Mock, patch
 from support import TempCase
 
 import git_relay_gui_launcher as launcher
+import git_relay_i18n as i18n
+import git_relay_theme as theme_module
 import relay_history
 import relay_secret
 import relay_traffic
@@ -481,3 +483,50 @@ class GuiHelpersTests(TempCase):
         clear.invoke()
         self.assertEqual(gui.traffic_to.get(), "")
         totals.assert_called_with(("2024-02-27", "9999-12-31"), by_repo=False)
+
+    @unittest.skipUnless(os.name == "nt", "Requires a native Windows desktop")
+    def test_terminal_theme_recolours_window_and_persists(self):
+        try:
+            root = tk.Tk()
+        except tk.TclError as exc:
+            self.skipTest(str(exc))
+        self.addCleanup(_destroy_root, root)
+        config = self.root / "git-relay.toml"
+        common.save_config(config, Remote(host="relay.example", user="git"),
+                           CloneOptions(), GitOptions())
+        gui = gui_module.RelayGUI(root, config, start_dir=self.root)
+        gui._show_options()
+        gui._select_options_page(common.OPTIONS_PAGES.index("Appearance"))
+        root.update()
+        default = theme_module.theme_palette("mintty")
+        self.assertEqual(gui.theme, "mintty")
+        self.assertEqual(gui.log_text.cget("bg"), default["bg"])
+        self.assertGreaterEqual(len(gui.theme_preview.find_all()), 4)
+
+        dracula = theme_module.theme_palette("dracula")
+        gui.theme_var.set(i18n.tr(theme_module.theme_label("dracula")))
+        gui._pick_theme()
+        root.update()
+        self.assertEqual(gui.theme, "dracula")
+        self.assertEqual(gui.log_text.cget("bg"), dracula["bg"])
+        self.assertEqual(gui.log_text.cget("fg"), dracula["fg"])
+        self.assertEqual(gui.log_text.tag_cget("ok", "foreground"), dracula["ok"])
+        self.assertEqual(gui.log_scrollbar.cget("bg"), dracula["scrollbar_bg"])
+        self.assertEqual(gui.log_scrollbar.cget("troughcolor"),
+                         dracula["scrollbar_trough"])
+        self.assertEqual(gui.status_label.cget("fg"), dracula["fg"])
+        self.assertEqual(gui.prompt_label.cget("fg"), dracula["prompt"])
+        self.assertEqual(gui.prompt_color, dracula["prompt"])
+        self.assertEqual(gui.theme_preview.cget("bg"), dracula["bg"])
+
+        self.assertTrue(gui._save_settings())
+        self.assertEqual(common._read_ui_settings(gui.config_path)["theme"],
+                         "dracula")
+        # Unsaved theme switches are discarded by Cancel.
+        gui.theme_var.set(i18n.tr(theme_module.theme_label("nord")))
+        gui._pick_theme()
+        gui._cancel_options()
+        root.update()
+        self.assertEqual(gui.theme, "dracula")
+        self.assertEqual(gui.log_text.cget("bg"), dracula["bg"])
+        self.assertEqual(gui.prompt_color, dracula["prompt"])

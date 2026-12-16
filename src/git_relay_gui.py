@@ -80,6 +80,7 @@ from git_relay_gui_common import (
 )
 from git_relay_gui_options import OptionsMixin
 from git_relay_i18n import tr
+from git_relay_theme import theme_palette
 from win_cpu import windows_cpu_summary
 
 
@@ -499,6 +500,9 @@ class RelayGUI(OptionsMixin, DialogMixin):
         # The prompt colour survives restarts through the [ui] section; the
         # live value is separate so Cancel can put the saved one back.
         ui_settings = _read_ui_settings(config_path)
+        self.theme = ui_settings["theme"]
+        self.config_theme = self.theme
+        self._theme = theme_palette(self.theme)
         self.prompt_color = ui_settings["color"]
         self.config_prompt_color = self.prompt_color
         self.font_size = ui_settings["font_size"]
@@ -643,42 +647,51 @@ class RelayGUI(OptionsMixin, DialogMixin):
 
     # ---------- Main window: terminal only ----------
     def _build(self) -> None:
-        """Build the black mintty-style window with log, prompt line and status bar."""
+        """Build the terminal-style window with log, prompt line and status bar."""
+        theme = self._theme
+        bg, fg = theme["bg"], theme["fg"]
         self.root.title(f"MINGW64 {self._short_cwd()} - git-relay {VERSION}")
         self._set_window_icon(self.root)
         self.root.geometry("900x560")
         self.root.minsize(720, 420)
-        self.root.configure(bg=BG)
+        self.root.configure(bg=bg)
         self.root.columnconfigure(0, weight=1)
         self.root.rowconfigure(0, weight=1)
 
-        outer = tk.Frame(self.root, bg=BG, padx=6, pady=6)
+        outer = tk.Frame(self.root, bg=bg, padx=6, pady=6)
         outer.grid(row=0, column=0, sticky="nsew")
         outer.columnconfigure(0, weight=1)
         outer.rowconfigure(0, weight=1)
+        self.outer_frame = outer
 
-        log_wrap = tk.Frame(outer, bg=BG)
+        log_wrap = tk.Frame(outer, bg=bg)
         log_wrap.grid(row=0, column=0, sticky="nsew")
         log_wrap.columnconfigure(0, weight=1)
         log_wrap.rowconfigure(0, weight=1)
+        self.log_wrap = log_wrap
 
         self.log_text = tk.Text(
             log_wrap, wrap="char", state="disabled",
-            bg=BG, fg=FG, font=self.mono_small,
-            insertbackground=GREEN, selectbackground="#264F78",
-            selectforeground="#FFFFFF",
+            bg=bg, fg=fg, font=self.mono_small,
+            insertbackground=self.prompt_color,
+            selectbackground=theme["selection_bg"],
+            selectforeground=theme["selection_fg"],
             relief="flat", bd=0, highlightthickness=0,
             padx=0, pady=2, spacing1=1, spacing3=1)
         self.log_text.grid(row=0, column=0, sticky="nsew")
         scrollbar = tk.Scrollbar(
             log_wrap, orient="vertical", command=self.log_text.yview,
-            bg="#2A2A2A", troughcolor=BG, activebackground="#404040",
+            bg=theme["scrollbar_bg"], troughcolor=theme["scrollbar_trough"],
+            activebackground=theme["scrollbar_active"],
             relief="flat", bd=0, highlightthickness=0, width=10)
         scrollbar.grid(row=0, column=1, sticky="ns")
+        self.log_scrollbar = scrollbar
         horizontal = tk.Scrollbar(
             log_wrap, orient="horizontal", command=self.log_text.xview,
-            bg="#2A2A2A", troughcolor=BG, activebackground="#404040",
+            bg=theme["scrollbar_bg"], troughcolor=theme["scrollbar_trough"],
+            activebackground=theme["scrollbar_active"],
             relief="flat", bd=0, highlightthickness=0, width=10)
+        self.log_hscrollbar = horizontal
 
         def update_horizontal(first: str, last: str) -> None:
             horizontal.set(first, last)
@@ -690,30 +703,31 @@ class RelayGUI(OptionsMixin, DialogMixin):
         self.log_text.configure(yscrollcommand=scrollbar.set, xscrollcommand=update_horizontal)
         self.log_text.tag_configure("single_line", wrap="none")
         for name, color in (
-            ("prompt", self.prompt_color), ("info", FG), ("dim", DIM),
-            ("accent", CYAN), ("ok", GREEN), ("warn", YELLOW),
-            ("error", RED), ("banner", BLUE),
+            ("prompt", self.prompt_color), ("info", fg), ("dim", theme["dim"]),
+            ("accent", theme["accent"]), ("ok", theme["ok"]), ("warn", theme["warn"]),
+            ("error", theme["error"]), ("banner", theme["banner"]),
         ):
             self.log_text.tag_configure(name, foreground=color)
         self.log_text.bind("<ButtonRelease-1>", self._log_clicked)
         self.log_text.bind("<MouseWheel>", self._log_wheel)
         self.log_text.bind("<Control-c>", self._copy_or_interrupt)
 
-        cmd_bar = tk.Frame(self.log_text, bg=BG)
+        cmd_bar = tk.Frame(self.log_text, bg=bg)
         cmd_bar.grid_propagate(False)
         cmd_bar.columnconfigure(1, weight=1)
         self.cmd_bar = cmd_bar
         self.prompt_label = tk.Label(
-            cmd_bar, textvariable=self.prompt_var, bg=BG,
+            cmd_bar, textvariable=self.prompt_var, bg=bg,
             fg=self.prompt_color, font=self.mono_small,
             bd=0, highlightthickness=0, padx=0, pady=0)
         self.prompt_label.grid(row=0, column=0, sticky="w")
         self.cmd_entry = tk.Entry(
             cmd_bar, textvariable=self.cmd_var,
-            bg=BG, fg=FG, font=self.mono_small,
+            bg=bg, fg=fg, font=self.mono_small,
             insertbackground=self.prompt_color, insertwidth=6,
             insertborderwidth=0,
-            selectbackground=CYAN, selectforeground=BG,
+            selectbackground=theme["selection_bg"],
+            selectforeground=theme["selection_fg"],
             relief="flat", bd=0, highlightthickness=0)
         self.cmd_entry.grid(row=0, column=1, sticky="ew", padx=(6, 0))
         self.cmd_entry.bind("<Return>", self._run_command)
@@ -722,7 +736,7 @@ class RelayGUI(OptionsMixin, DialogMixin):
         self.cmd_entry.bind("<Down>", self._history_next)
         self.cmd_entry.bind("<Control-c>", self._copy_or_interrupt)
         self.cmd_entry.bind("<Tab>", self._tab_complete)
-        self.output_cursor = tk.Frame(cmd_bar, bg=GREEN, width=6)
+        self.output_cursor = tk.Frame(cmd_bar, bg=self.prompt_color, width=6)
         for widget in (cmd_bar, self.prompt_label, self.cmd_entry, self.output_cursor):
             widget.bind("<MouseWheel>", self._log_wheel)
         self.prompt_label.bind("<Button-1>", lambda event: self._focus_prompt())
@@ -733,15 +747,16 @@ class RelayGUI(OptionsMixin, DialogMixin):
         self.log_text.bind("<Configure>", self._size_prompt_line)
         self.cmd_var.trace_add("write", self._reveal_prompt)
 
-        status = tk.Frame(outer, bg=BG)
+        status = tk.Frame(outer, bg=bg)
         status.grid(row=1, column=0, sticky="ew", pady=(2, 0))
+        self.status_bar = status
         self.status_label = tk.Label(
-            status, textvariable=self.status_var, bg=BG, fg=FG,
+            status, textvariable=self.status_var, bg=bg, fg=fg,
             font=self.mono_small, bd=0, highlightthickness=0, padx=0)
         self.status_label.pack(side="left")
         self.status_hint_label = tk.Label(
             status, text=tr("Ctrl+O: Options  ·  Title bar right-click: Menu"),
-            bg=BG, fg=DIM, font=self.mono_small)
+            bg=bg, fg=theme["dim"], font=self.mono_small)
         self.status_hint_label.pack(side="right")
 
     # ---------- Context menu (native light menu) ----------

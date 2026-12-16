@@ -126,7 +126,24 @@ _ZH = {
         "fetch、pull、push 默认使用的本地仓库。\n"
         "留空则使用当前会话所在的仓库。",
     # Appearance page
+    "Terminal theme": "终端主题",
+    "Theme": "主题",
+    "Popular palettes: One Dark, Dracula, Nord, Solarized, Gruvbox, Monokai, "
+    "Tokyo Night and GitHub Light.\n"
+    "Terminal background, text, status bar and scrollbars change together.":
+        "内置主流配色：One Dark、Dracula、Nord、Solarized、Gruvbox、Monokai、"
+        "Tokyo Night 和 GitHub Light。\n"
+        "终端背景、文字、状态栏和滚动条会一起切换。",
+    "Mintty Classic": "Mintty 经典",
+    "Solarized Dark": "Solarized 深色",
+    "Solarized Light": "Solarized 浅色",
+    "Gruvbox Dark": "Gruvbox 深色",
+    "GitHub Light": "GitHub 浅色",
     "Prompt color": "提示符颜色",
+    "Overrides the prompt colour of the selected theme.\n"
+    "Affects the prompt line, its echo lines and the caret.":
+        "单独覆盖当前主题的提示符颜色。\n"
+        "影响提示符行、回显行和光标。",
     "Changes the prompt line, its echo lines and the caret.\n"
     "The rest of the terminal keeps the mintty colours.":
         "修改提示符行、回显行和光标的颜色。\n"
