@@ -144,21 +144,26 @@ class OptionsMixin:
         self.options_bg = LIGHT_LIST_BG
         nav = tk.Frame(body, bg=LIGHT_LIST_BG, takefocus=1,
                        relief="solid", bd=1, highlightthickness=0)
+        # The list runs the full height of the dialog so its border ends
+        # flush with the footer instead of stopping after the last entry.
         nav.grid(row=0, column=0, sticky="nsew", padx=(0, 16))
         nav.columnconfigure(0, weight=1)
         nav.rowconfigure(0, weight=1)
         self.options_nav = nav
         nav_font = tkfont.Font(font="TkDefaultFont")
         line_height = nav_font.metrics("linespace")
-        row_height = line_height + 10
-        nav_top = 8
+        row_height = line_height + 16
+        nav_top = 12
         rule_x = 14
         stub_x = 23
         text_x = 29
         widest = max(nav_font.measure(tr(name)) for name in OPTIONS_PAGES)
         canvas = tk.Canvas(
             nav, bg=LIGHT_LIST_BG, bd=0, highlightthickness=0, takefocus=0,
-            width=max(164, text_x + widest + 24),
+            # Roomy vertical rhythm and a generous right gutter so the list
+            # does not feel cramped, while still hugging its contents instead
+            # of stretching to the dialog's height.
+            width=text_x + widest + 40,
             height=2 * nav_top + row_height * len(OPTIONS_PAGES))
         canvas.grid(row=0, column=0, sticky="nsew")
         canvas.configure(cursor="hand2")
@@ -210,9 +215,30 @@ class OptionsMixin:
         scroll.grid(row=0, column=1, sticky="ns")
         horizontal = ttk.Scrollbar(holder, orient="horizontal", command=viewport.xview)
         viewport.configure(yscrollcommand=scroll.set, xscrollcommand=horizontal.set)
+        self.options_vscroll = scroll
+        self.options_hscroll = horizontal
         pages = ttk.Frame(viewport)
         pages.columnconfigure(0, weight=1)
         page_window = viewport.create_window(0, 0, window=pages, anchor="nw")
+
+        # Scrollbar visibility is applied on idle: changing the grid inside
+        # the canvas's own <Configure> handler leaves the canvas unmapped in
+        # Tk, which showed up as a blank Options page.
+        pending_bars = {"scheduled": False, "vertical": False, "horizontal": False}
+
+        def apply_scrollbars() -> None:
+            pending_bars["scheduled"] = False
+            if pending_bars["vertical"]:
+                scroll.grid(row=0, column=1, sticky="ns")
+            else:
+                scroll.grid_remove()
+                viewport.yview_moveto(0)
+            if pending_bars["horizontal"]:
+                horizontal.grid(row=1, column=0, sticky="ew")
+            else:
+                horizontal.grid_remove()
+                viewport.xview_moveto(0)
+            viewport.configure(scrollregion=viewport.bbox(page_window))
 
         def fit_page(_event=None) -> None:
             page = self.options_pages[OPTIONS_PAGES[self.options_page_index]]
@@ -227,12 +253,16 @@ class OptionsMixin:
                     pass
             page.update_idletasks()
             required_width = page.winfo_reqwidth()
+            required_height = page.winfo_reqheight()
             viewport.itemconfigure(page_window, width=max(width, required_width))
-            if required_width > width:
-                horizontal.grid(row=1, column=0, sticky="ew")
-            else:
-                horizontal.grid_remove()
-                viewport.xview_moveto(0)
+            # Only show a scrollbar when its form really overflows the
+            # viewport: a short page must stay put instead of offering an
+            # empty scroll track.
+            pending_bars["vertical"] = required_height > viewport.winfo_height()
+            pending_bars["horizontal"] = required_width > width
+            if not pending_bars["scheduled"]:
+                pending_bars["scheduled"] = True
+                viewport.after_idle(apply_scrollbars)
 
         viewport.bind("<Configure>", fit_page)
         pages.bind("<Configure>", lambda _event: viewport.configure(scrollregion=viewport.bbox(page_window)))
@@ -311,6 +341,9 @@ class OptionsMixin:
     def _scroll_options_page(self, event) -> str | None:
         """Scroll the form while leaving scrolling inside tables and text boxes intact."""
         if isinstance(event.widget, (ttk.Treeview, tk.Text)):
+            return None
+        first, last = self.options_viewport.yview()
+        if first <= 0.0 and last >= 1.0:
             return None
         if event.num in (4, 5):
             steps = -1 if event.num == 4 else 1
@@ -483,6 +516,7 @@ class OptionsMixin:
 
     def _build_options_traffic(self, page: ttk.Frame) -> None:
         filters = self._section(page, 0, "Period")
+        filters.columnconfigure(3, weight=1)
         # traffic_period always holds a canonical name; the combobox shows the
         # translated label and maps the pick back onto it.
         self.traffic_period = tk.StringVar(value=_TRAFFIC_PERIODS[0])
@@ -490,25 +524,33 @@ class OptionsMixin:
         self.traffic_period.trace_add("write", self._sync_traffic_period_display)
         self.traffic_from = tk.StringVar()
         self.traffic_to = tk.StringVar()
-        periods = ttk.Combobox(filters, textvariable=self.traffic_period_display, state="readonly", width=13,
+        self._label(filters, "Range").grid(
+            row=0, column=0, sticky="w", padx=(0, 10), pady=4)
+        periods = ttk.Combobox(filters, textvariable=self.traffic_period_display,
+                               state="readonly", width=13,
                                values=[tr(name) for name in _TRAFFIC_PERIODS])
-        periods.grid(row=0, column=0, columnspan=2, sticky="w")
+        periods.grid(row=0, column=1, columnspan=3, sticky="w", pady=4)
         periods.bind("<<ComboboxSelected>>", self._pick_traffic_period)
         self.traffic_date_buttons = []
-        for row, label, value, other in (
-            (1, "From", self.traffic_from, self.traffic_to),
-            (2, "To", self.traffic_to, self.traffic_from),
-        ):
-            self._label(filters, label).grid(row=row, column=0, sticky="w", padx=(0, 10))
+        self._label(filters, "Dates").grid(
+            row=1, column=0, sticky="w", padx=(0, 10), pady=4)
+        dates = ttk.Frame(filters)
+        dates.grid(row=1, column=1, columnspan=3, sticky="w", pady=4)
+        for index, (label, value, other) in enumerate((
+            ("From", self.traffic_from, self.traffic_to),
+            ("To", self.traffic_to, self.traffic_from),
+        )):
+            self._label(dates, label).pack(side="left", padx=(18 if index else 0, 6))
             button = ttk.Button(
-                filters, text=tr("Select date…"), width=16,
+                dates, text=tr("Select date…"), width=12,
                 command=lambda label=label, value=value, other=other:
                     self._pick_traffic_date(label, value, other))
-            button.grid(row=row, column=1, sticky="w", pady=4)
+            button.pack(side="left")
             self.traffic_date_buttons.append((button, value))
-        self._label(filters, "Monthly budget").grid(row=3, column=0, sticky="w", padx=(0, 10), pady=4)
+        self._label(filters, "Monthly budget").grid(
+            row=2, column=0, sticky="w", padx=(0, 10), pady=4)
         budget_fields = ttk.Frame(filters)
-        budget_fields.grid(row=3, column=1, columnspan=3, sticky="w", pady=4)
+        budget_fields.grid(row=2, column=1, columnspan=3, sticky="w", pady=4)
         amount = self._entry(budget_fields, self.traffic_budget_var, width=13)
         amount.pack(side="left", padx=(0, 6))
         amount.bind("<FocusOut>", self._refresh_traffic_budget)
@@ -517,10 +559,20 @@ class OptionsMixin:
                             values=tuple(_BUDGET_UNITS), state="readonly", width=5)
         unit.pack(side="left")
         unit.bind("<<ComboboxSelected>>", self._refresh_traffic_budget)
-        self.traffic_budget_bar = ttk.Progressbar(filters, maximum=100)
-        self.traffic_budget_bar.grid(row=4, column=0, sticky="ew", padx=(0, 10))
+        # A rounded pill meter with its caption underneath, instead of the
+        # stock themed progressbar whose tall grey trough looked broken when
+        # the fill was only a fraction of a pixel wide.
+        self._traffic_budget_percent: float | None = None
+        self.traffic_budget_bar = tk.Canvas(
+            filters, width=240, height=10, bg=LIGHT_BG, bd=0,
+            highlightthickness=0, takefocus=0)
+        self.traffic_budget_bar.grid(row=3, column=0, columnspan=4, sticky="ew",
+                                     pady=(10, 0))
+        self.traffic_budget_bar.bind(
+            "<Configure>", lambda _event: self._paint_traffic_budget_bar())
         self.traffic_budget_status = self._label(filters, "", LIGHT_DIM)
-        self.traffic_budget_status.grid(row=4, column=1, columnspan=3, sticky="w")
+        self.traffic_budget_status.grid(row=4, column=0, columnspan=4,
+                                        sticky="w", pady=(5, 0))
         meter = ttk.LabelFrame(page, text=tr("Relay traffic"), padding=(12, 8))
         meter.grid(row=1, column=0, sticky="ew", pady=(0, 10))
         meter.columnconfigure(0, weight=1)
@@ -813,17 +865,66 @@ class OptionsMixin:
                         format_size(returned), format_size(uploaded)))
         self._refresh_traffic_budget()
 
+    def _draw_traffic_budget(self, percent: float | None) -> None:
+        """Remember the usage ratio and repaint the monthly budget pill."""
+        self._traffic_budget_percent = percent
+        self._paint_traffic_budget_bar()
+
+    def _paint_traffic_budget_bar(self) -> None:
+        """Paint a rounded usage meter: light track plus coloured fill."""
+        bar = self.traffic_budget_bar
+        try:
+            width = bar.winfo_width()
+            if width <= 1:
+                width = int(bar.cget("width"))
+            height = int(bar.cget("height"))
+        except (tk.TclError, ValueError):
+            return
+        if width <= 2 or height < 4:
+            return
+
+        def pill(x1: float, y1: float, x2: float, y2: float, radius: float,
+                 **options) -> int:
+            points = (
+                x1 + radius, y1, x2 - radius, y1, x2, y1, x2, y1 + radius,
+                x2, y2 - radius, x2, y2, x2 - radius, y2, x1 + radius, y2,
+                x1, y2, x1, y2 - radius, x1, y1 + radius, x1, y1,
+            )
+            return bar.create_polygon(points, smooth=True, splinesteps=24,
+                                      **options)
+
+        bar.delete("all")
+        pill(0.5, 0.5, width - 0.5, height - 0.5, height / 2 - 0.5,
+             fill="#E3EAF3", outline="#C8D4E3")
+        percent = self._traffic_budget_percent
+        if not percent or percent <= 0:
+            return
+        if percent >= 100:
+            ink = "#C62828"
+        elif percent >= 80:
+            ink = "#D98B00"
+        else:
+            ink = "#2161C6"
+        inner = width - 2
+        # Keep a visible dot for tiny non-zero usage instead of letting the
+        # fill collapse to a sub-pixel and look empty.
+        fill = min(inner, max(height - 1, inner * min(percent, 100) / 100))
+        pill(1, 1, 1 + fill - 1, height - 1, (height - 2) / 2,
+             fill=ink, outline="")
+
     def _refresh_traffic_budget(self, _event=None) -> None:
-        self.traffic_budget_bar.configure(value=0)
+        self._draw_traffic_budget(None)
         try:
             budget = _budget_bytes(self.traffic_budget_var.get(), self.traffic_budget_unit_var.get())
             host = relay_traffic.normalize_host(self.host_var.get())
             if budget and host:
                 month = relay_traffic.details(relay_traffic.period(month="current"))
                 used = next((up + back + upload for address, _, up, back, upload in month if address == host), 0)
-                self.traffic_budget_bar.configure(value=min(100, used / budget * 100))
+                percent = used / budget * 100
+                self._draw_traffic_budget(percent)
                 message = tr("This month on {host}: {used} / {budget}").format(
                     host=host, used=format_size(used), budget=format_size(budget))
+                message += f"  ·  {percent:.1f}%"
             else:
                 message = (tr("Set a relay host to view monthly usage.") if budget
                            else tr("Monthly budget disabled"))

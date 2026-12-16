@@ -296,6 +296,7 @@ class GuiHelpersTests(TempCase):
         root.update()
         self.assertLess(viewport.yview()[1], 1.0)
         self.assertEqual(viewport.xview(), (0.0, 1.0))
+        self.assertTrue(gui.options_vscroll.winfo_ismapped())
         footer_y = gui.save_button.winfo_rooty()
         gui._scroll_options_page(SimpleNamespace(widget=viewport, num=5, delta=0))
         root.update()
@@ -308,6 +309,7 @@ class GuiHelpersTests(TempCase):
         win.geometry(f"{size[0]}x{min_height}")
         root.update()
         self.assertFalse(gui.options_pages["Connection"].winfo_ismapped())
+        self.assertFalse(gui.options_vscroll.winfo_ismapped())
         self.assertEqual(viewport.yview(), (0.0, 1.0))
         self.assertEqual((win.winfo_width(), win.winfo_height()), (size[0], min_height))
         # Compact portrait-ish column rather than a stretched panel.
@@ -332,6 +334,29 @@ class GuiHelpersTests(TempCase):
         navigation = list(common.OPTIONS_PAGES)
         self.assertEqual(navigation.index("Directories"), navigation.index("Connection") + 1)
         self.assertEqual(len(gui.options_nav_rows), len(navigation))
+        # Every page fits at the default size, so no scrollbar is offered.
+        gui._show_options()
+        root.update()
+        # The page list runs the full height of the dialog body instead of
+        # stopping right after its last entry.
+        self.assertGreater(gui.options_nav.winfo_height(),
+                           gui.options_nav_canvas.winfo_reqheight() + 40)
+        self.assertLessEqual(abs(gui.options_nav.winfo_height()
+                                 - gui.options_nav_canvas.winfo_height()), 4)
+        nav_bottom = gui.options_nav.winfo_rooty() + gui.options_nav.winfo_height()
+        self.assertLess(nav_bottom, gui.save_button.winfo_rooty())
+        self.assertGreater(nav_bottom, gui.save_button.winfo_rooty() - 60)
+        # The list is only as wide as its longest name plus a modest gutter.
+        text_right = max(gui.options_nav_canvas.bbox(label)[2]
+                         for label, _ in gui.options_nav_rows)
+        self.assertLessEqual(gui.options_nav_canvas.winfo_reqwidth(),
+                             text_right + 44)
+        for index, name in enumerate(navigation):
+            gui._select_options_page(index)
+            root.update()
+            self.assertTrue(gui.options_viewport.winfo_ismapped(), msg=name)
+            self.assertTrue(gui.options_pages[name].winfo_viewable(), msg=name)
+            self.assertFalse(gui.options_vscroll.winfo_ismapped(), msg=name)
 
     @unittest.skipUnless(os.name == "nt", "Requires a native Windows desktop")
     def test_options_fit_high_dpi_without_horizontal_clipping(self):

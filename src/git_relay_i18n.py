@@ -165,6 +165,8 @@ _ZH = {
     "Opacity": "不透明度",
     # Traffic page
     "Period": "时间段",
+    "Range": "范围",
+    "Dates": "日期",
     "All time": "全部时间",
     "This month": "本月",
     "Last month": "上月",
